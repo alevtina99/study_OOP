@@ -20,3 +20,46 @@
 - 🏢 доменное моделирование
 - 📝 структурное логирование
 - 🧪 подготовка модулей к юнит-тестированию
+
+## Структура
+
+```
+├── README.md
+├── requirements.txt
+├── demonstration_notebook.ipynb
+├── bank/
+│   ├── accounts.py       счета: базовый, накопительный, премиум, инвестиционный
+│   ├── client.py         клиент и аутентификация
+│   ├── bank.py           банк: клиенты, открытие счетов, операции
+│   ├── transactions.py   очередь и обработка транзакций
+│   ├── demo.py           сценарий с клиентами, счетами и транзакциями
+│   ├── reports.py        текстовые, JSON, CSV отчёты и графики
+│   ├── enums.py
+│   └── exceptions.py
+└── tests/
+    ├── test_accounts.py
+    ├── test_bank.py
+    ├── test_transactions.py
+    └── test_reports.py
+```
+
+## Запуск
+
+Из этой папки:
+
+```bash
+pip install -r requirements.txt
+python -m pytest tests
+```
+
+Демонстрация по дням — в `demonstration_notebook.ipynb`: открыть файл и выполнить ячейки сверху вниз. Последняя ячейка строит отчёты и сохраняет `report.json`, `report.csv` и графики в `reports_output/`. Эта папка создаётся при запуске и в репозиторий не входит.
+
+Тот же сценарий из кода:
+
+```python
+from bank.demo import BankSimulation
+from bank.reports import ReportBuilder
+
+simulation = BankSimulation().build().run()
+ReportBuilder(simulation, "reports_output").save_charts()
+```
