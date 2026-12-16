@@ -4,6 +4,7 @@ from decimal import Decimal
 import pytest
 
 from bank.accounts import BankAccount, PremiumAccount
+from bank.bank import Bank
 from bank.transactions import (
     Transaction,
     TransactionProcessor,
@@ -75,9 +76,55 @@ def test_frozen_account_is_rejected_and_recorded():
     queue.add(transaction)
     processor.process(queue)
     assert transaction.status is TransactionStatus.FAILED
-    assert transaction.attempts == 3
-    assert len(processor.errors) == 3
+    assert transaction.attempts == 1
+    assert len(processor.errors) == 1
     assert frozen.balance == Decimal("500")
+
+
+def test_insufficient_funds_is_retried():
+    source = at_day(BankAccount("30000003", "Anna"), 10)
+    target = at_day(BankAccount("30000004", "Boris"))
+    processor = TransactionProcessor({source.account_id: source, target.account_id: target}, clock=lambda: DAY)
+    queue = TransactionQueue()
+    transaction = Transaction(20, source, target)
+    queue.add(transaction)
+    processor.process(queue)
+    assert transaction.status is TransactionStatus.FAILED
+    assert transaction.attempts == 3
+
+
+def test_invalid_processor_settings_are_rejected():
+    with pytest.raises(InvalidOperationError):
+        TransactionProcessor({}, external_fee_rate="-0.5")
+    with pytest.raises(InvalidOperationError):
+        TransactionProcessor({}, max_attempts=0)
+    with pytest.raises(InvalidOperationError):
+        Transaction(10, "10000001", "10000002", max_attempts=0)
+    with pytest.raises(InvalidOperationError):
+        Transaction(float("nan"), "10000001", "10000002")
+
+
+def test_transaction_uses_sender_currency_by_default():
+    source = at_day(BankAccount("30000005", "Anna", currency="USD"), 10)
+    target = at_day(BankAccount("30000006", "Boris"))
+    assert Transaction(1, source, target).currency.value == "USD"
+
+
+def test_locked_client_cannot_send_through_processor():
+    bank = Bank(clock=lambda: DAY)
+    anna = bank.add_client("Anna Ivanova", "2000-01-01", {"phone": "+7999"}, "secret")
+    boris = bank.add_client("Boris Petrov", "1990-05-05", {"email": "b@x.ru"}, "pass")
+    source = bank.open_account(anna.client_id)
+    target = bank.open_account(boris.client_id)
+    bank.deposit(source.account_id, 100)
+    bank.set_client_status(anna.client_id, "gone")
+    processor = TransactionProcessor(bank, clock=lambda: DAY)
+    queue = TransactionQueue()
+    transaction = Transaction(50, source, target)
+    queue.add(transaction)
+    processor.process(queue)
+    assert transaction.status is TransactionStatus.FAILED
+    assert source.balance == Decimal("100")
 
 
 def test_priority_deferred_and_cancel():
@@ -101,6 +148,34 @@ def test_priority_deferred_and_cancel():
     assert cancelled.status is TransactionStatus.CANCELLED
     with pytest.raises(InvalidOperationError):
         queue.cancel(cancelled.transaction_id)
+
+
+def test_failed_transfer_from_premium_restores_commission():
+    premium = at_day(PremiumAccount("60000001", "Anna", commission_fixed="10", overdraft_limit="1000"), 100)
+    frozen = at_day(BankAccount("60000002", "Boris"), 0)
+    frozen.freeze()
+    accounts = {premium.account_id: premium, frozen.account_id: frozen}
+    processor = TransactionProcessor(accounts, clock=lambda: DAY, max_attempts=1)
+    queue = TransactionQueue()
+    transaction = Transaction(50, premium, frozen, transaction_id="00000060")
+    queue.add(transaction)
+    processor.process(queue)
+    assert transaction.status is TransactionStatus.FAILED
+    assert premium.balance == Decimal("100.00")
+
+
+def test_currency_conversion_on_transfer():
+    source = at_day(BankAccount("70000001", "Anna", currency="USD"), 10)
+    target = at_day(BankAccount("70000002", "Boris", currency="RUB"))
+    accounts = {source.account_id: source, target.account_id: target}
+    processor = TransactionProcessor(accounts, clock=lambda: DAY, max_attempts=1)
+    queue = TransactionQueue()
+    transaction = Transaction(1, source, target, currency="USD")
+    queue.add(transaction)
+    processor.process(queue)
+    assert transaction.status is TransactionStatus.COMPLETED
+    assert source.balance == Decimal("9.00")
+    assert target.balance == Decimal("100.00")
 
 
 def test_ten_transactions_are_queued_and_processed():

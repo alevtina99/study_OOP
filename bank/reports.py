@@ -47,14 +47,34 @@ class ReportBuilder:
 
     def risk_report(self):
         suspicious = self.simulation.suspicious_transactions()
+        audit_stats = self.simulation.audit_log.error_statistics()
+        assessments = self.simulation.risk_analyzer.suspicious_operations()
+        profiles = []
+        for client in self.simulation.clients:
+            profile = self.simulation.risk_analyzer.client_risk_profile(client.client_id)
+            if profile["operations"]:
+                profiles.append(profile)
         return {
             "title": "Отчёт по рискам",
             "summary": {
-                "suspicious": len(suspicious),
+                "suspicious": len(assessments),
                 "failed": self.simulation.transaction_statistics()["failed"],
-                "large_or_night": len(suspicious),
+                "audit_errors": audit_stats["errors"],
+                "audit_critical": audit_stats["critical"],
+                "client_profiles": len(profiles),
             },
             "rows": [self._transaction_row(transaction) for transaction in suspicious],
+            "assessments": [
+                {
+                    "transaction_id": item.transaction_id or "",
+                    "client_id": item.client_id,
+                    "level": item.level.value,
+                    "signals": ", ".join(item.signals),
+                    "amount": str(item.amount),
+                }
+                for item in assessments
+            ],
+            "profiles": profiles,
         }
 
     def format_text(self, report):

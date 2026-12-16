@@ -1,12 +1,20 @@
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from .audit import AuditLog, RiskAnalyzer
 from .bank import Bank
-from .transactions import Transaction, TransactionProcessor, TransactionQueue, TransactionStatus, TransactionType
+from .enums import RiskLevel
+from .transactions import (
+    Transaction,
+    TransactionProcessor,
+    TransactionQueue,
+    TransactionStatus,
+    TransactionType,
+    to_rub,
+)
 
 DAY = datetime(2026, 11, 26, 15, 0)
 NIGHT = datetime(2026, 11, 26, 2, 0)
-SUSPICIOUS_AMOUNT = Decimal("50000")
 
 CLIENTS = (
     ("c01", "Anna Ivanova", "1990-01-15", {"phone": "+79000000001"}),
@@ -55,7 +63,13 @@ FUNDING = {
 class BankSimulation:
     def __init__(self):
         self.moment = DAY
-        self.bank = Bank(clock=lambda: self.moment)
+        self.audit_log = AuditLog()
+        self.risk_analyzer = RiskAnalyzer(large_amount="100000", frequent_limit=3)
+        self.bank = Bank(
+            clock=lambda: self.moment,
+            audit_log=self.audit_log,
+            risk_analyzer=self.risk_analyzer,
+        )
         self.clients = []
         self.accounts = []
         self.accounts_by_client = {}
@@ -63,7 +77,13 @@ class BankSimulation:
         self.log = []
         self.balance_history = []
         self.queue = TransactionQueue()
-        self.processor = TransactionProcessor(self.bank, clock=lambda: self.moment, max_attempts=1)
+        self.processor = TransactionProcessor(
+            self.bank,
+            clock=lambda: self.moment,
+            max_attempts=1,
+            risk_analyzer=self.risk_analyzer,
+            audit_log=self.audit_log,
+        )
 
     def build(self):
         for client_id, fio, birth_date, contacts in CLIENTS:
@@ -107,10 +127,18 @@ class BankSimulation:
         ]
 
     def suspicious_transactions(self):
-        return [transaction for transaction in self.transactions if self.is_suspicious(transaction)]
+        ids = {
+            item.transaction_id
+            for item in self.risk_analyzer.suspicious_operations()
+            if item.transaction_id
+        }
+        return [transaction for transaction in self.transactions if transaction.transaction_id in ids]
 
     def is_suspicious(self, transaction):
-        return transaction.amount >= SUSPICIOUS_AMOUNT or transaction.created_at.hour < 5
+        return any(
+            item.transaction_id == transaction.transaction_id and item.level is not RiskLevel.LOW
+            for item in self.risk_analyzer.suspicious_operations()
+        )
 
     def top_clients(self, limit=3):
         return self.bank.get_clients_ranking()[:limit]
@@ -139,6 +167,12 @@ class BankSimulation:
             for currency, amount in self.bank.get_total_balance(client.client_id).items():
                 totals[currency] = totals.get(currency, Decimal("0.00")) + amount
         return totals
+
+    def total_balance_rub(self):
+        return sum(
+            (to_rub(amount, currency) for currency, amount in self.total_balance().items()),
+            Decimal("0.00"),
+        )
 
     def render_log(self):
         return "\n".join(
@@ -202,8 +236,7 @@ class BankSimulation:
         })
 
     def _record_balance(self, label):
-        total = sum(self.total_balance().values(), Decimal("0.00"))
         self.balance_history.append({
             "label": str(label),
-            "balance": total,
+            "balance": self.total_balance_rub(),
         })

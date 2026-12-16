@@ -83,8 +83,18 @@ def test_new_account_and_frequency_build_client_profile():
     profile = analyzer.client_risk_profile("anna")
     assert profile["known_recipients"] == [first.account_id]
     assert profile["signals"]["frequent operations"] == 1
-    assert profile["signals"]["new account"] == 1
+    assert profile["signals"]["new account"] == 2
     assert profile["highest_risk"] == "high"
+    assert "new account" in analyzer._assessments[0].signals
+
+
+def test_first_unknown_receiver_is_flagged_as_new_account():
+    anna = funded("20000011", "Anna", "anna", 500)
+    boris = funded("20000012", "Boris", "boris", 0)
+    analyzer = RiskAnalyzer(large_amount="10000", frequent_limit=10)
+    assessment = analyzer.assess("anna", 50, DAY, boris.account_id, "00000090")
+    assert assessment.signals == ["new account"]
+    assert assessment.level is RiskLevel.MEDIUM
 
 
 def test_bank_blocks_a_dangerous_withdrawal():

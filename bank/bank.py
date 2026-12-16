@@ -12,6 +12,7 @@ from .audit import audit_risk
 from .client import Client
 from .enums import ClientStatus, RiskLevel, parse_account_status
 from .exceptions import ClientLockedError, InvalidOperationError, NightOperationError, RiskBlockedError
+from .transactions import to_rub
 
 LARGE_WITHDRAWAL = Decimal("100000")
 ACCOUNT_TYPES = {
@@ -32,9 +33,10 @@ class Bank:
     def add_client(self, fio, birth_date, contacts, password, client_id=None, status="active"):
         if client_id is not None and client_id in self._clients:
             raise InvalidOperationError(f"Client {client_id!r} already exists.")
-        client = Client(fio, birth_date, contacts, password, client_id, status)
+        clock = lambda: self._clock()
+        client = Client(fio, birth_date, contacts, password, client_id, status, clock=clock)
         while client.client_id in self._clients:
-            client = Client(fio, birth_date, contacts, password, status=status)
+            client = Client(fio, birth_date, contacts, password, status=status, clock=clock)
         self._clients[client.client_id] = client
         return client
 
@@ -65,6 +67,7 @@ class Bank:
 
     def close_account(self, account_id):
         account = self._get_account(account_id)
+        self.ensure_owner_can_operate(account)
         account.close()
         return account
 
@@ -75,6 +78,7 @@ class Bank:
 
     def unfreeze_account(self, account_id):
         account = self._get_account(account_id)
+        self.ensure_owner_can_operate(account)
         account.unfreeze()
         return account
 
@@ -112,45 +116,62 @@ class Bank:
         ranking = []
         for client in self._clients.values():
             totals = self.get_total_balance(client.client_id)
-            total = sum(totals.values(), Decimal("0.00"))
+            total_rub = sum(
+                (to_rub(amount, currency) for currency, amount in totals.items()),
+                Decimal("0.00"),
+            )
             ranking.append({
                 "client_id": client.client_id,
                 "fio": client.fio,
                 "totals": totals,
-                "total": total,
+                "total": total_rub,
+                "total_rub": total_rub,
             })
-        ranking.sort(key=lambda item: (-item["total"], item["client_id"]))
+        ranking.sort(key=lambda item: (-item["total_rub"], item["client_id"]))
         return ranking
 
     def deposit(self, account_id, amount):
         return self._operate(account_id, "deposit", amount, lambda account: account.deposit(amount))
 
     def withdraw(self, account_id, amount):
-        account = self._operate(account_id, "withdrawal", amount, lambda account: account.withdraw(amount))
-        if not isinstance(amount, bool) and isinstance(amount, (int, float, Decimal)):
-            if Decimal(str(amount)) >= LARGE_WITHDRAWAL:
-                client = self._get_client(account.client_id)
-                client.mark_suspicious(
-                    f"large withdrawal of {Decimal(str(amount))} on account {account.account_id}"
-                )
+        account = self._operate(
+            account_id, "withdrawal", amount, lambda account: account.withdraw(amount), check_risk=True
+        )
+        amount_rub = to_rub(amount, account.currency)
+        if amount_rub >= LARGE_WITHDRAWAL:
+            client = self._get_client(account.client_id)
+            client.mark_suspicious(
+                f"large withdrawal of {amount_rub} RUB on account {account.account_id}"
+            )
         return account
 
-    def _operate(self, account_id, action, amount, operation):
+    def ensure_owner_can_operate(self, account):
+        if account.client_id in self._clients:
+            self._ensure_client_can_operate(self._clients[account.client_id])
+
+    def _operate(self, account_id, action, amount, operation, check_risk=False):
         account = self._get_account(account_id)
         client = self._get_client(account.client_id)
         self._ensure_client_can_operate(client)
-        self._guard_risk(client, amount, action)
+        account._validate_amount(amount)
         try:
+            if check_risk:
+                self._guard_risk(client, to_rub(amount, account.currency), action)
             operation(account)
         except NightOperationError:
             client.mark_suspicious(f"night {action} on account {account.account_id}")
             raise
+        except RiskBlockedError as exc:
+            client.mark_suspicious(f"blocked {action} on account {account.account_id}: {exc}")
+            raise
+        if check_risk and self._risk is not None:
+            self._risk.remember(client.client_id, moment=self._clock())
         return account
 
-    def _guard_risk(self, client, amount, action):
+    def _guard_risk(self, client, amount_rub, action):
         if self._risk is None:
             return
-        assessment = self._risk.assess(client.client_id, amount, self._clock())
+        assessment = self._risk.assess(client.client_id, amount_rub, self._clock())
         if self._audit is not None:
             audit_risk(self._audit, assessment, f"{action}: {assessment.summary}", self._clock())
         if assessment.level is RiskLevel.HIGH:

@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from datetime import datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import uuid
 
 from .exceptions import (
@@ -11,6 +11,30 @@ from .exceptions import (
     NightOperationError,
 )
 from .enums import AccountStatus, InvestmentType, parse_account_status, parse_currency, parse_investment_type
+
+
+MONEY = Decimal("0.01")
+
+
+def _to_decimal(name, value):
+    if isinstance(value, bool):
+        raise InvalidOperationError(f"{name} must be a number.")
+    try:
+        amount = Decimal(str(value))
+    except InvalidOperation:
+        raise InvalidOperationError(f"{name} must be a number.") from None
+    if not amount.is_finite():
+        raise InvalidOperationError(f"{name} must be a finite number.")
+    return amount
+
+
+def _require_non_negative(name, value, maximum=None):
+    amount = _to_decimal(name, value)
+    if amount < 0:
+        raise InvalidOperationError(f"{name} cannot be negative.")
+    if maximum is not None and amount > Decimal(str(maximum)):
+        raise InvalidOperationError(f"{name} cannot be greater than {maximum}.")
+    return amount
 
 
 class AbstractAccount(ABC):
@@ -63,7 +87,11 @@ class AbstractAccount(ABC):
         if self.total_value() != 0:
             raise InvalidOperationError("Account can be closed only when its total value is zero.")
         self._status = AccountStatus.CLOSED
-    
+
+    def _rollback(self, amount):
+        self._balance += Decimal(str(amount))
+        return self._balance
+
     def _generate_account_id(self) -> str:
         return f"{uuid.uuid4().int % 10**8:08d}" # str(uuid.uuid4())[:8] or uuid.uuid4().hex[:8] if characters allowed
     
@@ -81,14 +109,14 @@ class AbstractAccount(ABC):
 
 
 class BankAccount(AbstractAccount):
-    def __init__(self, account_id=None, account_holder="", account_status="active"):
+    def __init__(self, account_id=None, account_holder="", account_status="active", currency="RUB"):
         super().__init__(account_id, account_holder, account_status)
-        self._currency = parse_currency("RUB") # RUB, USD, EUR, KZT, CNY
+        self._currency = parse_currency(currency)
 
     @property
     def currency(self):
         return self._currency
-    
+
     def __str__(self):
         return (
             f"{type(self).__name__}: "
@@ -107,12 +135,15 @@ class BankAccount(AbstractAccount):
             raise AccountFrozenError("Operation cannot be performed on a frozen account.")
         elif self._status == AccountStatus.CLOSED:
             raise AccountClosedError("Operation cannot be performed on a closed account.")
-        
+
     def _validate_amount(self, amount):
         if isinstance(amount, bool) or not isinstance(amount, (int, float, Decimal)):
             raise InvalidOperationError(f"Amount must be a positive number. Got {type(amount).__name__}.")
-        if amount <= 0:
+        value = _to_decimal("Amount", amount)
+        if value <= 0:
             raise InvalidOperationError("Amount must be positive.")
+        if value != value.quantize(MONEY):
+            raise InvalidOperationError("Amount cannot have more than 2 decimal places.")
 
     def deposit(self, amount):
         self._validate_amount(amount)
@@ -140,11 +171,19 @@ class BankAccount(AbstractAccount):
 
 
 class SavingsAccount(BankAccount):
-    def __init__(self, account_id=None, account_holder="", account_status="active", \
-                 interest_rate=0.01, min_balance=0):
-        super().__init__(account_id, account_holder, account_status)
-        self._min_balance = Decimal(str(min_balance))
-        self._interest_rate = Decimal(str(interest_rate))
+    def __init__(
+        self,
+        account_id=None,
+        account_holder="",
+        account_status="active",
+        interest_rate=0.01,
+        min_balance=0,
+        currency="RUB",
+    ):
+        super().__init__(account_id, account_holder, account_status, currency=currency)
+        self._min_balance = _require_non_negative("min_balance", min_balance)
+        self._interest_rate = _require_non_negative("interest_rate", interest_rate, maximum=1)
+        self._last_interest_month = None
 
     def __str__(self):
         return (
@@ -154,8 +193,13 @@ class SavingsAccount(BankAccount):
 
     def apply_monthly_interest(self):
         self._validate_active_status()
-        interest = self._balance * self._interest_rate
+        now = self._clock()
+        month = (now.year, now.month)
+        if month == self._last_interest_month:
+            raise InvalidOperationError("Interest has already been applied this month.")
+        interest = (self._balance * self._interest_rate).quantize(MONEY, rounding=ROUND_HALF_UP)
         self._balance += interest
+        self._last_interest_month = month
         return interest
 
     def withdraw(self, amount):
@@ -175,20 +219,30 @@ class SavingsAccount(BankAccount):
         })
         return info
 
-    
+
 class PremiumAccount(BankAccount):
-    def __init__(self, account_id=None, account_holder="", account_status="active", \
-                 overdraft_limit=1000, commission_fixed=0.01):
-        super().__init__(account_id, account_holder, account_status)
-        self._overdraft_limit = Decimal(str(overdraft_limit))
-        self._commission_fixed = Decimal(str(commission_fixed))
+    def __init__(
+        self,
+        account_id=None,
+        account_holder="",
+        account_status="active",
+        overdraft_limit=1000,
+        commission_fixed=0.01,
+        currency="RUB",
+    ):
+        super().__init__(account_id, account_holder, account_status, currency=currency)
+        self._overdraft_limit = _require_non_negative("overdraft_limit", overdraft_limit)
+        self._commission_fixed = _require_non_negative("commission_fixed", commission_fixed)
+
+    @property
+    def commission_fixed(self):
+        return self._commission_fixed
 
     def __str__(self):
         return (
             super().__str__() + ", "
             f"Overdraft Limit: {self._overdraft_limit} {self._currency.value}, "
-            f"Commission Fixed: {self._commission_fixed * 100}%")
-
+            f"Commission Fixed: {self._commission_fixed} {self._currency.value}")
 
     def withdraw(self, amount):
         self._validate_amount(amount)
@@ -218,14 +272,15 @@ class AmountMap(dict):
 
     __repr__ = __str__
 
-    
+
 class InvestmentAccount(BankAccount):
-    def __init__(self, account_id=None, account_holder="", account_status="active"):
-        super().__init__(account_id, account_holder, account_status)
+    def __init__(self, account_id=None, account_holder="", account_status="active", currency="RUB"):
+        super().__init__(account_id, account_holder, account_status, currency=currency)
         self._portfolio = AmountMap({
-            InvestmentType.STOCK: Decimal('0.00'),
-            InvestmentType.BOND: Decimal('0.00'),
-            InvestmentType.ETF: Decimal('0.00')})
+            InvestmentType.STOCKS: Decimal("0.00"),
+            InvestmentType.BONDS: Decimal("0.00"),
+            InvestmentType.ETF: Decimal("0.00"),
+        })
 
     def __str__(self):
         return (
@@ -251,7 +306,7 @@ class InvestmentAccount(BankAccount):
         self._portfolio[investment_type] -= Decimal(str(amount))
         self._balance += Decimal(str(amount))
         return self._balance
-    
+
     def withdraw(self, amount):
         self._validate_amount(amount)
         self._validate_active_status()
@@ -262,12 +317,15 @@ class InvestmentAccount(BankAccount):
 
     def project_yearly_growth(self, growth_rates):
         self._validate_active_status()
-        growth_rates = {parse_investment_type(k): Decimal(str(v)) for k, v in growth_rates.items()}
+        growth_rates = {
+            parse_investment_type(key): _require_non_negative("growth_rate", value)
+            for key, value in growth_rates.items()
+        }
         projected_growth = AmountMap()
         for investment_type, amount in self._portfolio.items():
             if investment_type not in growth_rates:
                 raise InvalidOperationError(f"Growth rate for {investment_type} not provided.")
-            growth_rate = Decimal(str(growth_rates[investment_type]))
+            growth_rate = growth_rates[investment_type]
             projected_growth[investment_type] = amount * growth_rate
         return projected_growth
 
@@ -278,6 +336,6 @@ class InvestmentAccount(BankAccount):
     def get_account_info(self):
         info = super().get_account_info()
         info.update({
-            "portfolio": self._portfolio
+            "portfolio": AmountMap(self._portfolio)
         })
         return info

@@ -5,7 +5,14 @@ import uuid
 from .accounts import PremiumAccount
 from .audit import audit_risk
 from .enums import RiskLevel, TransactionStatus, TransactionType, parse_currency, parse_transaction_type
-from .exceptions import BankingError, InsufficientFundsError, InvalidOperationError
+from .exceptions import (
+    AccountClosedError,
+    AccountFrozenError,
+    BankingError,
+    ClientLockedError,
+    InsufficientFundsError,
+    InvalidOperationError,
+)
 
 MONEY = Decimal("0.01")
 RUB_PER_UNIT = {
@@ -15,9 +22,20 @@ RUB_PER_UNIT = {
     "KZT": Decimal("0.20"),
     "CNY": Decimal("13"),
 }
+NON_RETRYABLE = (AccountFrozenError, AccountClosedError, ClientLockedError, InvalidOperationError)
 
 def _money(value):
     return Decimal(str(value)).quantize(MONEY, rounding=ROUND_HALF_UP)
+
+
+def to_rub(amount, currency):
+    return _money(Decimal(str(amount)) * RUB_PER_UNIT[parse_currency(currency).value])
+
+
+def _positive_int(name, value):
+    if isinstance(value, bool) or int(value) < 1:
+        raise InvalidOperationError(f"{name} must be at least 1.")
+    return int(value)
 
 
 class Transaction:
@@ -26,7 +44,7 @@ class Transaction:
         amount,
         sender=None,
         receiver=None,
-        currency="RUB",
+        currency=None,
         transaction_type=TransactionType.TRANSFER,
         priority=0,
         execute_at=None,
@@ -36,6 +54,8 @@ class Transaction:
     ):
         self._type = parse_transaction_type(transaction_type)
         self._amount = self._parse_amount(amount)
+        if currency is None:
+            currency = getattr(sender, "currency", None) or getattr(receiver, "currency", None) or "RUB"
         self._currency = parse_currency(currency)
         self._fee = Decimal("0.00")
         self._sender = self._account_id(sender)
@@ -47,7 +67,7 @@ class Transaction:
         self._priority = int(priority)
         self._execute_at = execute_at
         self._attempts = 0
-        self._max_attempts = int(max_attempts)
+        self._max_attempts = _positive_int("max_attempts", max_attempts)
         now = created_at or datetime.now()
         self._created_at = now
         self._updated_at = now
@@ -58,6 +78,8 @@ class Transaction:
     def _parse_amount(self, amount):
         if isinstance(amount, bool) or not isinstance(amount, (int, float, Decimal)):
             raise InvalidOperationError("Transaction amount must be a positive number.")
+        if not Decimal(str(amount)).is_finite():
+            raise InvalidOperationError("Transaction amount must be a finite number.")
         amount = _money(amount)
         if amount <= 0:
             raise InvalidOperationError("Transaction amount must be positive.")
@@ -146,9 +168,9 @@ class Transaction:
     def is_external(self):
         return self._type is not TransactionType.TRANSFER
 
-    def assign_fee(self, fee):
+    def assign_fee(self, fee, when=None):
         self._fee = _money(fee)
-        self._updated_at = datetime.now()
+        self._updated_at = when or datetime.now()
 
     def defer(self, when):
         self._ensure_open()
@@ -162,10 +184,10 @@ class Transaction:
         self._reason = "Cancelled."
         self._touch_finished()
 
-    def record_failure(self, reason):
+    def record_failure(self, reason, when=None):
         self._attempts += 1
         self._reason = reason
-        self._updated_at = datetime.now()
+        self._updated_at = when or datetime.now()
         return self._attempts < self._max_attempts
 
     def complete(self, when):
@@ -243,11 +265,15 @@ class TransactionProcessor:
     def __init__(self, accounts, clock=None, external_fee_rate="0.01", max_attempts=3, risk_analyzer=None, audit_log=None):
         if isinstance(accounts, dict):
             self._accounts = accounts
+            self._bank = None
         else:
             self._accounts = accounts._accounts
+            self._bank = accounts
         self._clock = clock or datetime.now
         self._external_fee_rate = Decimal(str(external_fee_rate))
-        self._max_attempts = int(max_attempts)
+        if not self._external_fee_rate.is_finite() or not 0 <= self._external_fee_rate < 1:
+            raise InvalidOperationError("External fee rate must be in the range [0, 1).")
+        self._max_attempts = _positive_int("max_attempts", max_attempts)
         self._errors = []
         self._processed_ids = []
         self._risk = risk_analyzer
@@ -292,7 +318,9 @@ class TransactionProcessor:
             try:
                 self._apply(transaction)
             except BankingError as exc:
-                can_retry = transaction.record_failure(str(exc))
+                can_retry = transaction.record_failure(str(exc), self._clock())
+                if isinstance(exc, NON_RETRYABLE):
+                    can_retry = False
                 self._errors.append({
                     "transaction_id": transaction.transaction_id,
                     "attempt": transaction.attempts,
@@ -315,7 +343,7 @@ class TransactionProcessor:
             transaction.complete(self._clock())
             self._processed_ids.append(transaction.transaction_id)
             if self._risk is not None:
-                self._risk.remember(self._client_id(transaction), transaction.receiver)
+                self._risk.remember(self._client_id(transaction), transaction.receiver, transaction.created_at)
             return transaction
         transaction.fail(self._clock())
         self._processed_ids.append(transaction.transaction_id)
@@ -327,7 +355,7 @@ class TransactionProcessor:
         client_id = self._client_id(transaction)
         assessment = self._risk.assess(
             client_id,
-            transaction.amount,
+            to_rub(transaction.amount, transaction.currency),
             transaction.created_at,
             transaction.receiver,
             transaction.transaction_id,
@@ -340,7 +368,7 @@ class TransactionProcessor:
         )
         if assessment.level is not RiskLevel.HIGH:
             return False
-        transaction.record_failure(assessment.summary)
+        transaction.record_failure(assessment.summary, self._clock())
         transaction.fail(self._clock())
         self._processed_ids.append(transaction.transaction_id)
         return True
@@ -354,7 +382,9 @@ class TransactionProcessor:
 
     def _apply(self, transaction):
         fee = self.calculate_fee(transaction)
-        transaction.assign_fee(fee)
+        transaction.assign_fee(fee, self._clock())
+        if transaction.type is not TransactionType.EXTERNAL_IN and self._bank is not None:
+            self._bank.ensure_owner_can_operate(self._get_account(transaction.sender))
         if transaction.type is TransactionType.EXTERNAL_IN:
             credit = transaction.amount - fee
             if credit <= 0:
@@ -362,12 +392,16 @@ class TransactionProcessor:
             self._credit(transaction.receiver, credit, transaction.currency)
             return
         debit = transaction.amount + fee
-        self._debit(transaction.sender, debit, transaction.currency)
+        if transaction.type is TransactionType.TRANSFER:
+            receiver = self._get_account(transaction.receiver)
+            receiver._validate_active_status()
+        sender = self._get_account(transaction.sender)
+        withdrawn = self._debit(transaction.sender, debit, transaction.currency)
         if transaction.type is TransactionType.TRANSFER:
             try:
                 self._credit(transaction.receiver, transaction.amount, transaction.currency)
             except BankingError:
-                self._credit(transaction.sender, debit, transaction.currency)
+                self._refund(sender, withdrawn)
                 raise
 
     def _debit(self, account_id, amount, currency):
@@ -379,11 +413,18 @@ class TransactionProcessor:
                 balance=account.balance,
                 amount=debit,
             )
+        before = account.balance
         account.withdraw(debit)
+        return before - account.balance
 
     def _credit(self, account_id, amount, currency):
         account = self._get_account(account_id)
         account.deposit(self.convert(amount, currency, account.currency))
+
+    def _refund(self, account, amount):
+        # amount is the actual balance delta after withdraw (includes Premium commission);
+        # bypasses status checks so a rollback cannot fail
+        account._rollback(amount)
 
     def _get_account(self, account_id):
         try:

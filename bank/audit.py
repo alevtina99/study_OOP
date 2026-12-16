@@ -145,6 +145,8 @@ class RiskAnalyzer:
             amount = Decimal("0")
         else:
             amount = Decimal(str(amount))
+            if not amount.is_finite():
+                amount = Decimal("0")
         signals = []
         if amount >= self._large_amount:
             signals.append("large amount")
@@ -155,24 +157,25 @@ class RiskAnalyzer:
         if len(recent) + 1 >= self._frequent_limit:
             signals.append("frequent operations")
         known = self._recipients.get(client_id, set())
-        if receiver_id is not None and known and receiver_id not in known:
+        if receiver_id is not None and receiver_id not in known:
             signals.append("new account")
         if 0 <= moment.hour < 5:
             signals.append("night operation")
-        if len(signals) >= 2:
+        if "night operation" in signals or len(signals) >= 2:
             level = RiskLevel.HIGH
         elif signals:
             level = RiskLevel.MEDIUM
         else:
             level = RiskLevel.LOW
-        self._times.setdefault(client_id, []).append(moment)
         assessment = RiskAssessment(client_id, level, signals, transaction_id, amount)
         self._assessments.append(assessment)
         return assessment
 
-    def remember(self, client_id, receiver_id):
+    def remember(self, client_id, receiver_id=None, moment=None):
         if receiver_id is not None:
             self._recipients.setdefault(client_id, set()).add(receiver_id)
+        if moment is not None:
+            self._times.setdefault(client_id, []).append(moment)
 
     def suspicious_operations(self):
         return [item for item in self._assessments if item.level is not RiskLevel.LOW]

@@ -22,9 +22,18 @@ class Currency(Enum):
 class InvestmentType(Enum):
     """Available investment types"""
 
-    STOCK = "STOCK"
-    BOND = "BOND"
+    STOCKS = "STOCKS"
+    BONDS = "BONDS"
     ETF = "ETF"
+
+
+_INVESTMENT_ALIASES = {
+    "STOCK": InvestmentType.STOCKS,
+    "STOCKS": InvestmentType.STOCKS,
+    "BOND": InvestmentType.BONDS,
+    "BONDS": InvestmentType.BONDS,
+    "ETF": InvestmentType.ETF,
+}
 
 class ClientStatus(Enum):
     """Available client statuses"""
@@ -82,9 +91,10 @@ def parse_currency(value):
 def parse_investment_type(value):
     if isinstance(value, InvestmentType):
         return value
+    key = str(value).strip().upper()
     try:
-        return InvestmentType(str(value).strip().upper())
-    except ValueError:
+        return _INVESTMENT_ALIASES[key]
+    except KeyError:
         allowed = ", ".join(item.value for item in InvestmentType)
         raise InvalidOperationError(
             f"Unsupported investment type: {value!r}. Expected: {allowed}."

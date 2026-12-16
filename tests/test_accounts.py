@@ -47,6 +47,24 @@ def test_default_currency_is_rub():
     assert account.currency.value == "RUB"
 
 
+def test_account_accepts_currency():
+    usd = BankAccount("12345678", "John Doe", currency="USD")
+    eur = SavingsAccount("10000001", "Anna", currency="EUR")
+    assert usd.currency.value == "USD"
+    assert eur.currency.value == "EUR"
+
+
+def test_negative_commission_and_limits_are_rejected():
+    with pytest.raises(InvalidOperationError):
+        PremiumAccount("20000001", "Boris", commission_fixed=-10)
+    with pytest.raises(InvalidOperationError):
+        PremiumAccount("20000001", "Boris", overdraft_limit=-1)
+    with pytest.raises(InvalidOperationError):
+        SavingsAccount("10000001", "Anna", min_balance=-5)
+    with pytest.raises(InvalidOperationError):
+        SavingsAccount("10000001", "Anna", interest_rate=-0.01)
+
+
 def test_savings_interest_and_minimum_balance():
     account = at_day(SavingsAccount("10000001", "Anna", interest_rate="0.01", min_balance="40"))
     account.deposit(100)
@@ -56,6 +74,30 @@ def test_savings_interest_and_minimum_balance():
     assert account.balance == Decimal("40.00")
     with pytest.raises(InsufficientFundsError):
         account.withdraw(1)
+
+
+def test_interest_is_applied_once_per_month():
+    account = at_day(SavingsAccount("10000004", "Anna", interest_rate="0.01"))
+    account.deposit(100)
+    account.apply_monthly_interest()
+    with pytest.raises(InvalidOperationError):
+        account.apply_monthly_interest()
+    with pytest.raises(InvalidOperationError):
+        SavingsAccount("10000005", "Anna", interest_rate=5)
+
+
+def test_non_finite_and_too_precise_amounts_are_rejected():
+    account = at_day(BankAccount("12345679", "John Doe"))
+    for amount in (float("nan"), float("inf"), 0.001):
+        with pytest.raises(InvalidOperationError):
+            account.deposit(amount)
+    assert account.balance == Decimal("0.00")
+
+
+def test_portfolio_cannot_be_changed_from_outside():
+    account = at_day(InvestmentAccount("30000005", "Clara"))
+    account.get_account_info()["portfolio"][InvestmentType.STOCKS] = Decimal("1000000")
+    assert account.total_value() == Decimal("0.00")
 
 
 def test_frozen_savings_rejects_interest():
@@ -76,14 +118,14 @@ def test_investment_moves_cash_and_portfolio():
     account = at_day(InvestmentAccount("30000001", "Clara"))
     account.deposit(1000)
     with pytest.raises(InsufficientFundsError):
-        account.buy_funds("stock", 1001)
-    account.buy_funds("stock", 500)
-    account.buy_funds("bond", 200)
+        account.buy_funds("stocks", 1001)
+    account.buy_funds("stocks", 500)
+    account.buy_funds("bonds", 200)
     account.buy_funds("etf", 100)
     assert account.balance == Decimal("200")
     assert account.get_account_info()["portfolio"] == {
-        InvestmentType.STOCK: Decimal("500"),
-        InvestmentType.BOND: Decimal("200"),
+        InvestmentType.STOCKS: Decimal("500"),
+        InvestmentType.BONDS: Decimal("200"),
         InvestmentType.ETF: Decimal("100"),
     }
     with pytest.raises(InvalidOperationError):
@@ -97,6 +139,15 @@ def test_investment_moves_cash_and_portfolio():
     assert account.get_account_info()["portfolio"][InvestmentType.ETF] == Decimal("60")
 
 
+def test_investment_aliases_stock_and_bond():
+    account = at_day(InvestmentAccount("30000004", "Clara"))
+    account.deposit(300)
+    account.buy_funds("stock", 100)
+    account.buy_funds("bond", 50)
+    assert account.get_account_info()["portfolio"][InvestmentType.STOCKS] == Decimal("100")
+    assert account.get_account_info()["portfolio"][InvestmentType.BONDS] == Decimal("50")
+
+
 def test_investment_yearly_growth():
     account = at_day(InvestmentAccount("30000002", "Clara"))
     account.deposit(800)
@@ -108,10 +159,16 @@ def test_investment_yearly_growth():
         "bond": "0.04",
         "etf": "0.07",
     }) == {
-        InvestmentType.STOCK: Decimal("50.00"),
-        InvestmentType.BOND: Decimal("8.00"),
+        InvestmentType.STOCKS: Decimal("50.00"),
+        InvestmentType.BONDS: Decimal("8.00"),
         InvestmentType.ETF: Decimal("7.00"),
     }
+    with pytest.raises(InvalidOperationError):
+        account.project_yearly_growth({
+            "stock": "-0.10",
+            "bond": "0.04",
+            "etf": "0.07",
+        })
 
 
 def test_polymorphic_withdraw_and_info():

@@ -6,7 +6,8 @@ from .exceptions import AuthenticationError, ClientLockedError, InvalidOperation
 
 
 class Client:
-    def __init__(self, fio, birth_date, contacts, password, client_id=None, status=ClientStatus.ACTIVE):
+    def __init__(self, fio, birth_date, contacts, password, client_id=None, status=ClientStatus.ACTIVE, clock=None):
+        self._clock = clock or datetime.now
         if not isinstance(fio, str) or not fio.strip():
             raise InvalidOperationError("Client name must be a non-empty string.")
         if not isinstance(password, str) or not password:
@@ -49,7 +50,7 @@ class Client:
 
     @property
     def age(self):
-        today = date.today()
+        today = self._clock().date()
         years = today.year - self._birth_date.year
         if (today.month, today.day) < (self._birth_date.month, self._birth_date.day):
             years -= 1
@@ -93,7 +94,7 @@ class Client:
 
     def mark_suspicious(self, reason):
         self._suspicious_actions.append({
-            "time": datetime.now(),
+            "time": self._clock(),
             "reason": reason,
         })
 

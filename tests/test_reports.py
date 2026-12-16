@@ -1,6 +1,7 @@
 import json
 
 from bank.demo import BankSimulation
+from bank.enums import TransactionStatus
 from bank.reports import ReportBuilder
 
 
@@ -12,12 +13,17 @@ def test_simulation_covers_required_volume_and_log():
     statistics = simulation.transaction_statistics()
     assert statistics["failed"] > 0
     assert statistics["suspicious"] > 0
+    assert simulation.audit_log is simulation.bank._audit
+    assert simulation.risk_analyzer is simulation.processor._risk
+    night = [item for item in simulation.transactions if item.transaction_id in {"00000035", "00000036"}]
+    assert night and all(item.status is TransactionStatus.FAILED for item in night)
     stages = {event["stage"] for event in simulation.log}
     assert {"queued", "executed", "rejected"} <= stages
     assert len(simulation.top_clients()) == 3
     assert simulation.client_accounts(simulation.clients[0].client_id)
     assert simulation.history(simulation.clients[0].client_id)
     assert "RUB" in simulation.total_balance()
+    assert simulation.balance_history[-1]["balance"] == simulation.total_balance_rub()
 
 
 def test_reports_are_exported_and_charts_are_saved(tmp_path):
@@ -29,6 +35,9 @@ def test_reports_are_exported_and_charts_are_saved(tmp_path):
     assert "Отчёт по банку" in builder.format_text(bank_report)
     assert client_report["rows"]
     assert risk_report["summary"]["suspicious"] > 0
+    assert "audit_critical" in risk_report["summary"]
+    assert risk_report["assessments"]
+    assert "large_or_night" not in risk_report["summary"]
 
     json_path = builder.export_to_json(bank_report, tmp_path / "bank.json")
     csv_path = builder.export_to_csv(risk_report, tmp_path / "risk.csv")
