@@ -1,0 +1,4 @@
+# file: C:\Users\ASUS 2\Desktop\к ВУ\ООП\bank\enums.py
+# hypothesis_version: 6.131.9
+
+[', ', 'BOND', 'BONDS', 'CNY', 'ETF', 'EUR', 'KZT', 'RUB', 'STOCK', 'STOCKS', 'USD', 'active', 'cancelled', 'closed', 'completed', 'critical', 'deferred', 'error', 'external_in', 'external_out', 'failed', 'frozen', 'gone', 'high', 'info', 'low', 'medium', 'pending', 'sleeping', 'transfer', 'warning']

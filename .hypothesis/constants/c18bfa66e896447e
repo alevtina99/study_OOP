@@ -1,0 +1,4 @@
+# file: C:\Users\ASUS 2\Desktop\к ВУ\ООП\bank\reports.py
+# hypothesis_version: 6.131.9
+
+['%1.0f%%', ', ', 'Agg', 'RUB', 'accounts', 'amount', 'amount_rub', 'assessments', 'audit_critical', 'audit_errors', 'balance', 'balance_line.png', 'by_status', 'client_id', 'client_profiles', 'clients', 'clients_bar.png', 'completed_amount_rub', 'critical', 'currency', 'errors', 'failed', 'fee', 'field', 'fio', 'level', 'operations', 'profiles', 'reason', 'receiver', 'report.csv', 'report.json', 'rows', 'sender', 'signals', 'status', 'status_pie.png', 'summary', 'suspicious', 'suspicious_actions', 'tight', 'title', 'total', 'total_balance', 'transaction_id', 'transactions', 'type', 'utf-8', 'value', 'w', 'x', 'Баланс клиентов', 'Отчёт по банку', 'Отчёт по рискам', 'Статусы транзакций', 'Шаг']

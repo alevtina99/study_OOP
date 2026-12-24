@@ -121,6 +121,15 @@ def test_premium_float_overdraft_raises_insufficient_funds():
         account.withdraw(95.0)
 
 
+def test_interest_uses_bankers_rounding():
+    even = at_day(SavingsAccount("10000008", "Anna", interest_rate="0.01"))
+    even.deposit(Decimal("100.50"))
+    assert even.apply_monthly_interest() == Decimal("1.00")
+    odd = at_day(SavingsAccount("10000009", "Anna", interest_rate="0.01"))
+    odd.deposit(Decimal("101.50"))
+    assert odd.apply_monthly_interest() == Decimal("1.02")
+
+
 def test_zero_interest_does_not_lock_the_month():
     account = at_day(SavingsAccount("10000006", "Anna", interest_rate="0.01"))
     assert account.apply_monthly_interest() == Decimal("0.00")

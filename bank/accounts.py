@@ -1,6 +1,6 @@
 from abc import ABC, abstractmethod
 from datetime import datetime
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 import uuid
 
 from .exceptions import (
@@ -37,9 +37,16 @@ def _require_non_negative(name, value, maximum=None):
     return amount
 
 
+def _quantize_money(name, amount):
+    try:
+        return amount.quantize(MONEY, rounding=ROUND_HALF_EVEN)
+    except InvalidOperation:
+        raise InvalidOperationError(f"{name} is too large.") from None
+
+
 def _require_money(name, value):
     amount = _require_non_negative(name, value)
-    if amount != amount.quantize(MONEY):
+    if amount != _quantize_money(name, amount):
         raise InvalidOperationError(f"{name} cannot have more than 2 decimal places.")
     return amount
 
@@ -156,7 +163,7 @@ class BankAccount(AbstractAccount):
         value = _to_decimal("Amount", amount)
         if value <= 0:
             raise InvalidOperationError("Amount must be positive.")
-        if value != value.quantize(MONEY):
+        if value != _quantize_money("Amount", value):
             raise InvalidOperationError("Amount cannot have more than 2 decimal places.")
         return value
 
@@ -212,7 +219,7 @@ class SavingsAccount(BankAccount):
         month = (now.year, now.month)
         if month == self._last_interest_month:
             raise InvalidOperationError("Interest has already been applied this month.")
-        interest = (self._balance * self._interest_rate).quantize(MONEY, rounding=ROUND_HALF_UP)
+        interest = _quantize_money("Interest", self._balance * self._interest_rate)
         if interest <= 0:
             return Decimal("0.00")
         self._balance += interest

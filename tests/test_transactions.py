@@ -110,6 +110,13 @@ def test_invalid_processor_settings_are_rejected():
         TransactionProcessor({}, max_attempts="abc")
     with pytest.raises(InvalidOperationError):
         TransactionProcessor({}).convert("0.01", "KZT", "RUB")
+    with pytest.raises(InvalidOperationError):
+        Transaction(10, "10000001", "10000002", priority=True)
+    assert TransactionProcessor({}).convert(Decimal("0.025"), "RUB", "RUB") == Decimal("0.02")
+    assert TransactionProcessor({}).convert(Decimal("1.00"), "USD", "EUR") == Decimal("0.90")
+    source = at_day(BankAccount("30000007", "Anna"), 10)
+    fee_tx = Transaction(Decimal("0.49"), source, transaction_type=TransactionType.EXTERNAL_OUT)
+    assert TransactionProcessor({source.account_id: source}).calculate_fee(fee_tx) == Decimal("0.01")
 
 
 def test_transaction_uses_sender_currency_by_default():

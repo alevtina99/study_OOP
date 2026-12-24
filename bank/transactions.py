@@ -1,5 +1,5 @@
 from datetime import datetime
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_EVEN, ROUND_UP
 import uuid
 
 from .accounts import PremiumAccount
@@ -24,23 +24,34 @@ RUB_PER_UNIT = {
 }
 NON_RETRYABLE = (AccountFrozenError, AccountClosedError, ClientLockedError, InvalidOperationError)
 
+def _quantize(value, rounding):
+    try:
+        return Decimal(str(value)).quantize(MONEY, rounding=rounding)
+    except InvalidOperation:
+        raise InvalidOperationError("Amount is too large.") from None
+
+
 def _money(value):
-    return Decimal(str(value)).quantize(MONEY, rounding=ROUND_HALF_UP)
+    return _quantize(value, ROUND_HALF_EVEN)
 
 
 def to_rub(amount, currency):
     return _money(Decimal(str(amount)) * RUB_PER_UNIT[parse_currency(currency).value])
 
 
-def _positive_int(name, value):
+def _positive_int(name, value, minimum=1):
     if isinstance(value, bool):
-        raise InvalidOperationError(f"{name} must be at least 1.")
+        raise InvalidOperationError(f"{name} must be an integer of at least {minimum}.")
     try:
         number = int(value)
     except (TypeError, ValueError):
-        raise InvalidOperationError(f"{name} must be an integer of at least 1.") from None
-    if number < 1 or Decimal(str(value)) != Decimal(number):
-        raise InvalidOperationError(f"{name} must be at least 1.")
+        raise InvalidOperationError(f"{name} must be an integer of at least {minimum}.") from None
+    try:
+        exact = Decimal(str(value)) == Decimal(number)
+    except InvalidOperation:
+        exact = False
+    if number < minimum or not exact:
+        raise InvalidOperationError(f"{name} must be at least {minimum}.")
     return number
 
 
@@ -76,7 +87,7 @@ class Transaction:
             if len(transaction_id) != 8 or not transaction_id.isdigit():
                 raise InvalidOperationError("Transaction ID must contain exactly 8 digits.")
         self._id = transaction_id or f"{uuid.uuid4().int % 10**8:08d}"
-        self._priority = int(priority)
+        self._priority = _positive_int("priority", priority, minimum=0)
         self._execute_at = execute_at
         self._attempts = 0
         self._max_attempts = _positive_int("max_attempts", max_attempts)
@@ -93,7 +104,11 @@ class Transaction:
         raw = Decimal(str(amount))
         if not raw.is_finite():
             raise InvalidOperationError("Transaction amount must be a finite number.")
-        if raw != raw.quantize(MONEY):
+        try:
+            quantized = raw.quantize(MONEY, rounding=ROUND_HALF_EVEN)
+        except InvalidOperation:
+            raise InvalidOperationError("Transaction amount is too large.") from None
+        if raw != quantized:
             raise InvalidOperationError("Transaction amount cannot have more than 2 decimal places.")
         amount = _money(raw)
         if amount <= 0:
@@ -309,16 +324,16 @@ class TransactionProcessor:
     def calculate_fee(self, transaction):
         if not transaction.is_external:
             return Decimal("0.00")
-        return _money(transaction.amount * self._external_fee_rate)
+        return _quantize(transaction.amount * self._external_fee_rate, ROUND_UP)
 
-    def convert(self, amount, source, target):
+    def convert(self, amount, source, target, rounding=ROUND_DOWN):
         source = parse_currency(source)
         target = parse_currency(target)
         if source is target:
-            converted = _money(amount)
+            converted = _quantize(amount, rounding)
         else:
             rub_amount = Decimal(str(amount)) * RUB_PER_UNIT[source.value]
-            converted = _money(rub_amount / RUB_PER_UNIT[target.value])
+            converted = _quantize(rub_amount / RUB_PER_UNIT[target.value], rounding)
         if converted <= 0:
             raise InvalidOperationError("Converted amount is too small for the target currency.")
         return converted
@@ -432,7 +447,7 @@ class TransactionProcessor:
 
     def _debit(self, account_id, amount, currency):
         account = self._get_account(account_id)
-        debit = self.convert(amount, currency, account.currency)
+        debit = self.convert(amount, currency, account.currency, rounding=ROUND_UP)
         if debit <= 0:
             raise InvalidOperationError("Converted debit is too small.")
         if not isinstance(account, PremiumAccount) and account.balance < debit:
@@ -447,7 +462,7 @@ class TransactionProcessor:
 
     def _credit(self, account_id, amount, currency):
         account = self._get_account(account_id)
-        credited = self.convert(amount, currency, account.currency)
+        credited = self.convert(amount, currency, account.currency, rounding=ROUND_DOWN)
         if credited <= 0:
             raise InvalidOperationError("Converted credit is too small.")
         account.deposit(credited)
