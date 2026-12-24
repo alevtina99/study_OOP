@@ -1,8 +1,9 @@
 from datetime import datetime, timedelta
 import json
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from .enums import AuditLevel, RiskLevel, parse_audit_level
+from .exceptions import InvalidOperationError
 
 LEVEL_RANK = {
     AuditLevel.INFO: 0,
@@ -133,8 +134,20 @@ class RiskAssessment:
 
 class RiskAnalyzer:
     def __init__(self, large_amount="100000", frequent_limit=3, frequent_window=timedelta(minutes=10)):
-        self._large_amount = Decimal(str(large_amount))
-        self._frequent_limit = int(frequent_limit)
+        try:
+            self._large_amount = Decimal(str(large_amount))
+        except InvalidOperation:
+            raise InvalidOperationError("large_amount must be a number.") from None
+        if not self._large_amount.is_finite() or self._large_amount <= 0:
+            raise InvalidOperationError("large_amount must be a positive finite number.")
+        if isinstance(frequent_limit, bool):
+            raise InvalidOperationError("frequent_limit must be an integer of at least 1.")
+        try:
+            self._frequent_limit = int(frequent_limit)
+        except (TypeError, ValueError):
+            raise InvalidOperationError("frequent_limit must be an integer of at least 1.") from None
+        if self._frequent_limit < 1:
+            raise InvalidOperationError("frequent_limit must be an integer of at least 1.")
         self._frequent_window = frequent_window
         self._times = {}
         self._recipients = {}

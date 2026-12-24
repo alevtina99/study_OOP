@@ -37,9 +37,23 @@ def _require_non_negative(name, value, maximum=None):
     return amount
 
 
+def _require_money(name, value):
+    amount = _require_non_negative(name, value)
+    if amount != amount.quantize(MONEY):
+        raise InvalidOperationError(f"{name} cannot have more than 2 decimal places.")
+    return amount
+
+
+def _require_account_id(account_id):
+    value = str(account_id)
+    if len(value) != 8 or not value.isdigit():
+        raise InvalidOperationError("Account ID must contain exactly 8 digits.")
+    return value
+
+
 class AbstractAccount(ABC):
     def __init__(self, account_id=None, account_holder="", account_status="active"):
-        self._id = account_id if account_id else self._generate_account_id()
+        self._id = _require_account_id(account_id) if account_id else self._generate_account_id()
         self._holder = account_holder
         self._balance = Decimal("0.00") # Используем Decimal для точного представления денежных сумм
         self._status = parse_account_status(account_status)
@@ -144,19 +158,20 @@ class BankAccount(AbstractAccount):
             raise InvalidOperationError("Amount must be positive.")
         if value != value.quantize(MONEY):
             raise InvalidOperationError("Amount cannot have more than 2 decimal places.")
+        return value
 
     def deposit(self, amount):
-        self._validate_amount(amount)
+        amount = self._validate_amount(amount)
         self._validate_active_status()
-        self._balance += Decimal(str(amount))
+        self._balance += amount
         return self._balance
 
     def withdraw(self, amount):
-        self._validate_amount(amount)
+        amount = self._validate_amount(amount)
         self._validate_active_status()
-        if Decimal(str(amount)) > self._balance:
+        if amount > self._balance:
             raise InsufficientFundsError("Insufficient funds for withdrawal.", balance=self._balance, amount=amount)
-        self._balance -= Decimal(str(amount))
+        self._balance -= amount
         return self._balance
 
     def get_account_info(self):
@@ -181,7 +196,7 @@ class SavingsAccount(BankAccount):
         currency="RUB",
     ):
         super().__init__(account_id, account_holder, account_status, currency=currency)
-        self._min_balance = _require_non_negative("min_balance", min_balance)
+        self._min_balance = _require_money("min_balance", min_balance)
         self._interest_rate = _require_non_negative("interest_rate", interest_rate, maximum=1)
         self._last_interest_month = None
 
@@ -198,17 +213,19 @@ class SavingsAccount(BankAccount):
         if month == self._last_interest_month:
             raise InvalidOperationError("Interest has already been applied this month.")
         interest = (self._balance * self._interest_rate).quantize(MONEY, rounding=ROUND_HALF_UP)
+        if interest <= 0:
+            return Decimal("0.00")
         self._balance += interest
         self._last_interest_month = month
         return interest
 
     def withdraw(self, amount):
-        self._validate_amount(amount)
+        amount = self._validate_amount(amount)
         self._validate_active_status()
-        if (self._balance - Decimal(str(amount))) < self._min_balance:
+        if (self._balance - amount) < self._min_balance:
             raise InsufficientFundsError("Withdrawal would breach minimum balance requirement.",
                                             balance=self._balance, amount=amount, min_balance=self._min_balance)
-        self._balance -= Decimal(str(amount))
+        self._balance -= amount
         return self._balance
 
     def get_account_info(self):
@@ -231,8 +248,8 @@ class PremiumAccount(BankAccount):
         currency="RUB",
     ):
         super().__init__(account_id, account_holder, account_status, currency=currency)
-        self._overdraft_limit = _require_non_negative("overdraft_limit", overdraft_limit)
-        self._commission_fixed = _require_non_negative("commission_fixed", commission_fixed)
+        self._overdraft_limit = _require_money("overdraft_limit", overdraft_limit)
+        self._commission_fixed = _require_money("commission_fixed", commission_fixed)
 
     @property
     def commission_fixed(self):
@@ -245,12 +262,13 @@ class PremiumAccount(BankAccount):
             f"Commission Fixed: {self._commission_fixed} {self._currency.value}")
 
     def withdraw(self, amount):
-        self._validate_amount(amount)
+        amount = self._validate_amount(amount)
         self._validate_active_status()
-        if (self._balance - Decimal(str(amount)) - self._commission_fixed) < -self._overdraft_limit:
+        total = amount + self._commission_fixed
+        if (self._balance - total) < -self._overdraft_limit:
             raise InsufficientFundsError("Withdrawal would exceed overdraft limit.",
-                                            balance=self._balance, amount=(amount+self._commission_fixed), overdraft_limit=-self._overdraft_limit)
-        self._balance -= (Decimal(str(amount)) + self._commission_fixed)
+                                            balance=self._balance, amount=total, overdraft_limit=-self._overdraft_limit)
+        self._balance -= total
         return self._balance
 
     def get_account_info(self):
@@ -289,30 +307,30 @@ class InvestmentAccount(BankAccount):
 
     def buy_funds(self, investment_type, amount):
         investment_type = parse_investment_type(investment_type)
-        self._validate_amount(amount)
+        amount = self._validate_amount(amount)
         self._validate_active_status()
-        if Decimal(str(amount)) > self._balance:
+        if amount > self._balance:
             raise InsufficientFundsError("Not enough balance to buy.", balance=self._balance, amount=amount)
-        self._portfolio[investment_type] += Decimal(str(amount))
-        self._balance -= Decimal(str(amount))
+        self._portfolio[investment_type] += amount
+        self._balance -= amount
         return self._balance
 
     def sell_funds(self, investment_type, amount):
         investment_type = parse_investment_type(investment_type)
-        self._validate_amount(amount)
+        amount = self._validate_amount(amount)
         self._validate_active_status()
-        if self._portfolio[investment_type] < Decimal(str(amount)):
-            raise InsufficientFundsError("Not enough funds to sell.", portfolio=self._portfolio, amount=amount)
-        self._portfolio[investment_type] -= Decimal(str(amount))
-        self._balance += Decimal(str(amount))
+        if self._portfolio[investment_type] < amount:
+            raise InsufficientFundsError("Not enough funds to sell.", amount=amount)
+        self._portfolio[investment_type] -= amount
+        self._balance += amount
         return self._balance
 
     def withdraw(self, amount):
-        self._validate_amount(amount)
+        amount = self._validate_amount(amount)
         self._validate_active_status()
-        if Decimal(str(amount)) > self._balance:
+        if amount > self._balance:
             raise InsufficientFundsError("Insufficient funds for withdrawal.", balance=self._balance, amount=amount)
-        self._balance -= Decimal(str(amount))
+        self._balance -= amount
         return self._balance
 
     def project_yearly_growth(self, growth_rates):

@@ -7,7 +7,7 @@ from bank.accounts import BankAccount
 from bank.audit import AuditLog, RiskAnalyzer
 from bank.bank import Bank
 from bank.enums import AuditLevel, RiskLevel
-from bank.exceptions import RiskBlockedError
+from bank.exceptions import InvalidOperationError, RiskBlockedError
 from bank.transactions import Transaction, TransactionProcessor, TransactionQueue, TransactionStatus
 
 DAY = datetime(2026, 11, 26, 15, 0)
@@ -112,3 +112,10 @@ def test_bank_blocks_a_dangerous_withdrawal():
     profile = analyzer.client_risk_profile(anna.client_id)
     assert profile["highest_risk"] == "high"
     assert log.error_statistics()["critical"] == 1
+
+
+def test_risk_analyzer_rejects_invalid_settings():
+    with pytest.raises(InvalidOperationError):
+        RiskAnalyzer(large_amount="abc")
+    with pytest.raises(InvalidOperationError):
+        RiskAnalyzer(frequent_limit=0)

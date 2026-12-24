@@ -114,6 +114,29 @@ def test_premium_overdraft_and_commission():
         account.withdraw(50)
 
 
+def test_premium_float_overdraft_raises_insufficient_funds():
+    account = at_day(PremiumAccount("20000009", "Boris", overdraft_limit="0", commission_fixed="10"))
+    account.deposit(100)
+    with pytest.raises(InsufficientFundsError):
+        account.withdraw(95.0)
+
+
+def test_zero_interest_does_not_lock_the_month():
+    account = at_day(SavingsAccount("10000006", "Anna", interest_rate="0.01"))
+    assert account.apply_monthly_interest() == Decimal("0.00")
+    account.deposit(100)
+    assert account.apply_monthly_interest() == Decimal("1.00")
+
+
+def test_money_parameters_reject_extra_decimals_and_bad_ids():
+    with pytest.raises(InvalidOperationError):
+        SavingsAccount("10000007", "Anna", min_balance="0.001")
+    with pytest.raises(InvalidOperationError):
+        PremiumAccount("20000008", "Boris", commission_fixed="0.001")
+    with pytest.raises(InvalidOperationError):
+        BankAccount("abc", "John Doe")
+
+
 def test_investment_moves_cash_and_portfolio():
     account = at_day(InvestmentAccount("30000001", "Clara"))
     account.deposit(1000)

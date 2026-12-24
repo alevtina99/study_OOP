@@ -38,7 +38,7 @@ class ReportBuilder:
                 "clients": len(self.simulation.clients),
                 "accounts": len(self.simulation.accounts),
                 "transactions": statistics["total"],
-                "completed_amount": str(statistics["completed_amount"]),
+                "completed_amount_rub": str(statistics["completed_amount_rub"]),
                 "failed": statistics["failed"],
                 "total_balance": str(self.simulation.total_balance()),
             },
@@ -70,7 +70,7 @@ class ReportBuilder:
                     "client_id": item.client_id,
                     "level": item.level.value,
                     "signals": ", ".join(item.signals),
-                    "amount": str(item.amount),
+                    "amount_rub": str(item.amount),
                 }
                 for item in assessments
             ],
@@ -84,8 +84,10 @@ class ReportBuilder:
         lines.append("")
         lines.append(f"rows: {len(report['rows'])}")
         for row in report["rows"][:10]:
+            currency = row.get("currency", "")
+            fee = row.get("fee", "")
             lines.append(
-                f"{row['transaction_id']} {row['status']} {row['amount']} {row['type']}"
+                f"{row['transaction_id']} {row['status']} {row['amount']} {currency} fee {fee} {row['type']}"
             )
         return "\n".join(lines)
 
@@ -159,6 +161,8 @@ class ReportBuilder:
             "type": transaction.type.value,
             "status": transaction.status.value,
             "amount": str(transaction.amount),
+            "currency": transaction.currency.value,
+            "fee": str(transaction.fee),
             "sender": transaction.sender or "",
             "receiver": transaction.receiver or "",
             "suspicious": self.simulation.is_suspicious(transaction),

@@ -133,6 +133,29 @@ class Bank:
     def deposit(self, account_id, amount):
         return self._operate(account_id, "deposit", amount, lambda account: account.deposit(amount))
 
+    def buy_funds(self, account_id, investment_type, amount):
+        return self._operate(
+            account_id,
+            "purchase",
+            amount,
+            lambda account: account.buy_funds(investment_type, amount),
+            check_risk=True,
+        )
+
+    def sell_funds(self, account_id, investment_type, amount):
+        return self._operate(
+            account_id,
+            "sale",
+            amount,
+            lambda account: account.sell_funds(investment_type, amount),
+        )
+
+    def apply_monthly_interest(self, account_id):
+        account = self._get_account(account_id)
+        self.ensure_owner_can_operate(account)
+        account.apply_monthly_interest()
+        return account
+
     def withdraw(self, account_id, amount):
         account = self._operate(
             account_id, "withdrawal", amount, lambda account: account.withdraw(amount), check_risk=True

@@ -24,6 +24,7 @@ def test_simulation_covers_required_volume_and_log():
     assert simulation.history(simulation.clients[0].client_id)
     assert "RUB" in simulation.total_balance()
     assert simulation.balance_history[-1]["balance"] == simulation.total_balance_rub()
+    assert "completed_amount_rub" in statistics
 
 
 def test_reports_are_exported_and_charts_are_saved(tmp_path):
@@ -34,7 +35,11 @@ def test_reports_are_exported_and_charts_are_saved(tmp_path):
     risk_report = builder.risk_report()
     assert "Отчёт по банку" in builder.format_text(bank_report)
     assert client_report["rows"]
+    assert "currency" in bank_report["rows"][0]
+    assert "fee" in bank_report["rows"][0]
+    assert "completed_amount_rub" in bank_report["summary"]
     assert risk_report["summary"]["suspicious"] > 0
+    assert "amount_rub" in risk_report["assessments"][0]
     assert "audit_critical" in risk_report["summary"]
     assert risk_report["assessments"]
     assert "large_or_night" not in risk_report["summary"]

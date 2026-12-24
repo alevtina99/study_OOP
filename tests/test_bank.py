@@ -31,7 +31,7 @@ def test_open_accounts_and_total_balance():
     investment = bank.open_account(anna.client_id, "investment")
     bank.deposit(savings.account_id, 100)
     bank.deposit(investment.account_id, 500)
-    investment.buy_funds("stock", 200)
+    bank.buy_funds(investment.account_id, "stock", 200)
     assert bank.get_total_balance(anna.client_id)["RUB"] == Decimal("600")
     assert set(anna.account_ids) == {savings.account_id, investment.account_id}
 

@@ -76,7 +76,7 @@ class BankSimulation:
         self.transactions = []
         self.log = []
         self.balance_history = []
-        self.queue = TransactionQueue()
+        self.queue = TransactionQueue(clock=lambda: self.moment)
         self.processor = TransactionProcessor(
             self.bank,
             clock=lambda: self.moment,
@@ -146,17 +146,17 @@ class BankSimulation:
     def transaction_statistics(self):
         by_status = {}
         by_type = {}
-        completed_amount = Decimal("0.00")
+        completed_amount_rub = Decimal("0.00")
         for transaction in self.transactions:
             by_status[transaction.status.value] = by_status.get(transaction.status.value, 0) + 1
             by_type[transaction.type.value] = by_type.get(transaction.type.value, 0) + 1
             if transaction.status is TransactionStatus.COMPLETED:
-                completed_amount += transaction.amount
+                completed_amount_rub += to_rub(transaction.amount, transaction.currency)
         return {
             "total": len(self.transactions),
             "by_status": by_status,
             "by_type": by_type,
-            "completed_amount": completed_amount,
+            "completed_amount_rub": completed_amount_rub,
             "failed": by_status.get("failed", 0),
             "suspicious": len(self.suspicious_transactions()),
         }
@@ -212,6 +212,7 @@ class BankSimulation:
                 transaction_type=transaction_type,
                 created_at=created_at + timedelta(seconds=number),
                 transaction_id=f"{number:08d}",
+                clock=lambda: self.moment,
             ))
         return transactions
 

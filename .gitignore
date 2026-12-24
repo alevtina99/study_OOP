@@ -2,3 +2,4 @@ __pycache__/
 .pytest_cache/
 reports_output/
 verification_fixes.ipynb
+demonstration_notebook.ipynb

@@ -14,6 +14,12 @@ class Client:
             raise InvalidOperationError("Password must be a non-empty string.")
         self._fio = fio.strip()
 
+        if client_id is not None:
+            client_id = str(client_id).strip()
+            if not client_id:
+                raise InvalidOperationError("Client ID must be a non-empty string.")
+            if client_id.isdigit() and len(client_id) != 8:
+                raise InvalidOperationError("Numeric client ID must contain exactly 8 digits.")
         self._id = client_id or f"{uuid.uuid4().int % 10**8:08d}"
 
         self._birth_date = self._parse_birth_date(birth_date)

@@ -102,12 +102,41 @@ def test_invalid_processor_settings_are_rejected():
         Transaction(10, "10000001", "10000002", max_attempts=0)
     with pytest.raises(InvalidOperationError):
         Transaction(float("nan"), "10000001", "10000002")
+    with pytest.raises(InvalidOperationError):
+        Transaction(10.999, "10000001", "10000002")
+    with pytest.raises(InvalidOperationError):
+        TransactionProcessor({}, external_fee_rate="abc")
+    with pytest.raises(InvalidOperationError):
+        TransactionProcessor({}, max_attempts="abc")
+    with pytest.raises(InvalidOperationError):
+        TransactionProcessor({}).convert("0.01", "KZT", "RUB")
 
 
 def test_transaction_uses_sender_currency_by_default():
     source = at_day(BankAccount("30000005", "Anna", currency="USD"), 10)
     target = at_day(BankAccount("30000006", "Boris"))
     assert Transaction(1, source, target).currency.value == "USD"
+
+
+def test_gone_receiver_cannot_receive_through_processor():
+    bank = Bank(clock=lambda: DAY)
+    anna = bank.add_client("Anna Ivanova", "2000-01-01", {"phone": "+7999"}, "secret")
+    boris = bank.add_client("Boris Petrov", "1990-05-05", {"email": "b@x.ru"}, "pass")
+    source = bank.open_account(anna.client_id)
+    target = bank.open_account(boris.client_id)
+    bank.deposit(source.account_id, 100)
+    bank.set_client_status(boris.client_id, "gone")
+    processor = TransactionProcessor(bank, clock=lambda: DAY)
+    queue = TransactionQueue()
+    transfer = Transaction(50, source, target)
+    incoming = Transaction(20, sender=None, receiver=target, transaction_type=TransactionType.EXTERNAL_IN)
+    queue.add(transfer)
+    queue.add(incoming)
+    processor.process(queue)
+    assert transfer.status is TransactionStatus.FAILED
+    assert incoming.status is TransactionStatus.FAILED
+    assert source.balance == Decimal("100")
+    assert target.balance == Decimal("0")
 
 
 def test_locked_client_cannot_send_through_processor():

@@ -1,5 +1,5 @@
 from datetime import datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import uuid
 
 from .accounts import PremiumAccount
@@ -33,9 +33,15 @@ def to_rub(amount, currency):
 
 
 def _positive_int(name, value):
-    if isinstance(value, bool) or int(value) < 1:
+    if isinstance(value, bool):
         raise InvalidOperationError(f"{name} must be at least 1.")
-    return int(value)
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise InvalidOperationError(f"{name} must be an integer of at least 1.") from None
+    if number < 1 or Decimal(str(value)) != Decimal(number):
+        raise InvalidOperationError(f"{name} must be at least 1.")
+    return number
 
 
 class Transaction:
@@ -51,7 +57,9 @@ class Transaction:
         max_attempts=3,
         transaction_id=None,
         created_at=None,
+        clock=None,
     ):
+        self._clock = clock or datetime.now
         self._type = parse_transaction_type(transaction_type)
         self._amount = self._parse_amount(amount)
         if currency is None:
@@ -63,12 +71,16 @@ class Transaction:
         self._check_participants()
         self._status = TransactionStatus.PENDING
         self._reason = None
+        if transaction_id is not None:
+            transaction_id = str(transaction_id)
+            if len(transaction_id) != 8 or not transaction_id.isdigit():
+                raise InvalidOperationError("Transaction ID must contain exactly 8 digits.")
         self._id = transaction_id or f"{uuid.uuid4().int % 10**8:08d}"
         self._priority = int(priority)
         self._execute_at = execute_at
         self._attempts = 0
         self._max_attempts = _positive_int("max_attempts", max_attempts)
-        now = created_at or datetime.now()
+        now = created_at or self._clock()
         self._created_at = now
         self._updated_at = now
         self._processed_at = None
@@ -78,9 +90,12 @@ class Transaction:
     def _parse_amount(self, amount):
         if isinstance(amount, bool) or not isinstance(amount, (int, float, Decimal)):
             raise InvalidOperationError("Transaction amount must be a positive number.")
-        if not Decimal(str(amount)).is_finite():
+        raw = Decimal(str(amount))
+        if not raw.is_finite():
             raise InvalidOperationError("Transaction amount must be a finite number.")
-        amount = _money(amount)
+        if raw != raw.quantize(MONEY):
+            raise InvalidOperationError("Transaction amount cannot have more than 2 decimal places.")
+        amount = _money(raw)
         if amount <= 0:
             raise InvalidOperationError("Transaction amount must be positive.")
         return amount
@@ -170,13 +185,13 @@ class Transaction:
 
     def assign_fee(self, fee, when=None):
         self._fee = _money(fee)
-        self._updated_at = when or datetime.now()
+        self._updated_at = when or self._clock()
 
     def defer(self, when):
         self._ensure_open()
         self._execute_at = when
         self._status = TransactionStatus.DEFERRED
-        self._updated_at = datetime.now()
+        self._updated_at = self._clock()
 
     def cancel(self):
         self._ensure_open()
@@ -187,7 +202,7 @@ class Transaction:
     def record_failure(self, reason, when=None):
         self._attempts += 1
         self._reason = reason
-        self._updated_at = when or datetime.now()
+        self._updated_at = when or self._clock()
         return self._attempts < self._max_attempts
 
     def complete(self, when):
@@ -204,7 +219,7 @@ class Transaction:
             raise InvalidOperationError(f"Transaction is already {self._status.value}.")
 
     def _touch_finished(self, when=None):
-        moment = when or datetime.now()
+        moment = when or self._clock()
         self._updated_at = moment
         self._processed_at = moment
 
@@ -218,8 +233,9 @@ class Transaction:
 
 
 class TransactionQueue:
-    def __init__(self):
+    def __init__(self, clock=None):
         self._items = {}
+        self._clock = clock or datetime.now
 
     def add(self, transaction):
         if transaction.transaction_id in self._items:
@@ -270,7 +286,10 @@ class TransactionProcessor:
             self._accounts = accounts._accounts
             self._bank = accounts
         self._clock = clock or datetime.now
-        self._external_fee_rate = Decimal(str(external_fee_rate))
+        try:
+            self._external_fee_rate = Decimal(str(external_fee_rate))
+        except InvalidOperation:
+            raise InvalidOperationError("External fee rate must be a number.") from None
         if not self._external_fee_rate.is_finite() or not 0 <= self._external_fee_rate < 1:
             raise InvalidOperationError("External fee rate must be in the range [0, 1).")
         self._max_attempts = _positive_int("max_attempts", max_attempts)
@@ -296,9 +315,13 @@ class TransactionProcessor:
         source = parse_currency(source)
         target = parse_currency(target)
         if source is target:
-            return _money(amount)
-        rub_amount = Decimal(str(amount)) * RUB_PER_UNIT[source.value]
-        return _money(rub_amount / RUB_PER_UNIT[target.value])
+            converted = _money(amount)
+        else:
+            rub_amount = Decimal(str(amount)) * RUB_PER_UNIT[source.value]
+            converted = _money(rub_amount / RUB_PER_UNIT[target.value])
+        if converted <= 0:
+            raise InvalidOperationError("Converted amount is too small for the target currency.")
+        return converted
 
     def process(self, queue):
         finished = []
@@ -383,8 +406,11 @@ class TransactionProcessor:
     def _apply(self, transaction):
         fee = self.calculate_fee(transaction)
         transaction.assign_fee(fee, self._clock())
-        if transaction.type is not TransactionType.EXTERNAL_IN and self._bank is not None:
-            self._bank.ensure_owner_can_operate(self._get_account(transaction.sender))
+        if self._bank is not None:
+            if transaction.type is not TransactionType.EXTERNAL_IN:
+                self._bank.ensure_owner_can_operate(self._get_account(transaction.sender))
+            if transaction.receiver is not None:
+                self._bank.ensure_owner_can_operate(self._get_account(transaction.receiver))
         if transaction.type is TransactionType.EXTERNAL_IN:
             credit = transaction.amount - fee
             if credit <= 0:
@@ -407,6 +433,8 @@ class TransactionProcessor:
     def _debit(self, account_id, amount, currency):
         account = self._get_account(account_id)
         debit = self.convert(amount, currency, account.currency)
+        if debit <= 0:
+            raise InvalidOperationError("Converted debit is too small.")
         if not isinstance(account, PremiumAccount) and account.balance < debit:
             raise InsufficientFundsError(
                 "Transfer would make the balance negative.",
@@ -419,7 +447,10 @@ class TransactionProcessor:
 
     def _credit(self, account_id, amount, currency):
         account = self._get_account(account_id)
-        account.deposit(self.convert(amount, currency, account.currency))
+        credited = self.convert(amount, currency, account.currency)
+        if credited <= 0:
+            raise InvalidOperationError("Converted credit is too small.")
+        account.deposit(credited)
 
     def _refund(self, account, amount):
         # amount is the actual balance delta after withdraw (includes Premium commission);
