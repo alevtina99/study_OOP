@@ -47,11 +47,13 @@ class ReportBuilder:
 
     def risk_report(self):
         suspicious = self.simulation.suspicious_transactions()
-        audit_stats = self.simulation.audit_log.error_statistics()
-        assessments = self.simulation.risk_analyzer.suspicious_operations()
+        audit_log = self.simulation.bank._audit
+        risk_analyzer = self.simulation.bank._risk
+        audit_stats = audit_log.error_statistics()
+        assessments = risk_analyzer.suspicious_operations()
         profiles = []
         for client in self.simulation.clients:
-            profile = self.simulation.risk_analyzer.client_risk_profile(client.client_id)
+            profile = risk_analyzer.client_risk_profile(client.client_id)
             if profile["operations"]:
                 profiles.append(profile)
         return {
@@ -79,17 +81,18 @@ class ReportBuilder:
 
     def format_text(self, report):
         lines = [report["title"], ""]
-        for key, value in report["summary"].items():
-            lines.append(f"{key}: {value}")
-        lines.append("")
-        lines.append(f"rows: {len(report['rows'])}")
-        for row in report["rows"][:10]:
-            currency = row.get("currency", "")
-            fee = row.get("fee", "")
-            lines.append(
-                f"{row['transaction_id']} {row['status']} {row['amount']} {currency} fee {fee} {row['type']}"
-            )
-        return "\n".join(lines)
+        for name, records in self._sections(report):
+            if name == "summary":
+                for key, value in records.items():
+                    lines.append(f"{key}: {value}")
+                lines.append("")
+                continue
+            lines.append(f"{name}: {len(records)}")
+            limit = 10 if name == "rows" else len(records)
+            for record in records[:limit]:
+                lines.append(self._text_line(name, record))
+            lines.append("")
+        return "\n".join(lines).rstrip() + "\n"
 
     def export_to_json(self, report, path=None):
         path = Path(path) if path is not None else self.output_dir / "report.json"
@@ -100,17 +103,43 @@ class ReportBuilder:
         path = Path(path) if path is not None else self.output_dir / "report.csv"
         with path.open("w", newline="", encoding="utf-8") as storage:
             writer = csv.writer(storage)
-            writer.writerow(["field", "value"])
-            for key, value in report["summary"].items():
-                writer.writerow([key, value])
-            rows = report["rows"]
-            if rows:
+            for name, records in self._sections(report):
+                writer.writerow(["section", name])
+                if name == "summary":
+                    writer.writerow(["field", "value"])
+                    for key, value in records.items():
+                        writer.writerow([key, value])
+                elif records:
+                    headers = list(records[0].keys())
+                    writer.writerow(headers)
+                    for record in records:
+                        writer.writerow([self._csv_value(record[header]) for header in headers])
                 writer.writerow([])
-                headers = list(rows[0].keys())
-                writer.writerow(headers)
-                for row in rows:
-                    writer.writerow([row[header] for header in headers])
         return path
+
+    def _sections(self, report):
+        sections = []
+        for name in ("summary", "assessments", "profiles", "rows"):
+            if name in report:
+                sections.append((name, report[name]))
+        return sections
+
+    def _text_line(self, name, record):
+        if name == "rows":
+            currency = record.get("currency", "")
+            fee = record.get("fee", "")
+            return (
+                f"{record['transaction_id']} {record['status']} {record['amount']} "
+                f"{currency} fee {fee} {record['type']}"
+            )
+        return " ".join(f"{key}={self._csv_value(value)}" for key, value in record.items())
+
+    def _csv_value(self, value):
+        if isinstance(value, dict):
+            return ", ".join(f"{key}: {item}" for key, item in value.items())
+        if isinstance(value, (list, tuple)):
+            return ", ".join(str(item) for item in value)
+        return value
 
     def save_charts(self, directory=None):
         directory = Path(directory) if directory is not None else self.output_dir

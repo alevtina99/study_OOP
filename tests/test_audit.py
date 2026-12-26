@@ -114,6 +114,89 @@ def test_bank_blocks_a_dangerous_withdrawal():
     assert log.error_statistics()["critical"] == 1
 
 
+def test_processor_built_from_bank_blocks_high_risk_transfer():
+    analyzer = RiskAnalyzer(large_amount="100000")
+    bank = Bank(clock=lambda: DAY, audit_log=AuditLog(), risk_analyzer=analyzer)
+    anna = bank.add_client("Anna Ivanova", "2000-01-01", {"phone": "+7999"}, "secret", client_id="c01")
+    boris = bank.add_client("Boris Petrov", "1990-05-05", {"email": "b@x.ru"}, "pass", client_id="c02")
+    source = bank.open_account(anna.client_id)
+    target = bank.open_account(boris.client_id)
+    bank.deposit(source.account_id, 200000)
+    processor = TransactionProcessor(bank, clock=lambda: DAY, max_attempts=1)
+    queue = TransactionQueue()
+    transfer = Transaction(100000, source, target, created_at=DAY, transaction_id="00000077")
+    queue.add(transfer)
+    processor.process(queue)
+    assert transfer.status is TransactionStatus.FAILED
+    assert source.balance == Decimal("200000")
+    assert target.balance == Decimal("0")
+    assert analyzer.suspicious_operations()[-1].level is RiskLevel.HIGH
+    assert processor._risk is analyzer
+    assert processor._audit is bank._audit
+    assert any("blocked transfer" in action["reason"] for action in anna.suspicious_actions)
+
+
+def test_processor_without_bank_requires_explicit_risk_analyzer():
+    with pytest.raises(InvalidOperationError):
+        TransactionProcessor({})
+
+
+def test_bank_processor_uses_bank_clock_for_deferred_transfer():
+    bank = Bank(clock=lambda: DAY)
+    anna = bank.add_client("Anna Ivanova", "2000-01-01", {"phone": "+7999"}, "secret", client_id="c01")
+    boris = bank.add_client("Boris Petrov", "1990-05-05", {"email": "b@x.ru"}, "pass", client_id="c02")
+    source = bank.open_account(anna.client_id)
+    target = bank.open_account(boris.client_id)
+    bank.deposit(source.account_id, 100)
+    processor = TransactionProcessor(bank, clock=lambda: DAY + timedelta(hours=2), max_attempts=1)
+    queue = TransactionQueue()
+    transfer = Transaction(10, source, target, execute_at=DAY + timedelta(hours=1), created_at=DAY)
+    queue.add(transfer)
+    processor.process(queue)
+    assert processor._clock is bank._clock
+    assert transfer.status is TransactionStatus.DEFERRED
+    assert source.balance == Decimal("100")
+
+
+def test_night_transfer_marks_client_suspicious():
+    bank = Bank(clock=lambda: NIGHT, risk_analyzer=None)
+    anna = bank.add_client("Anna Ivanova", "2000-01-01", {"phone": "+7999"}, "secret", client_id="c01")
+    boris = bank.add_client("Boris Petrov", "1990-05-05", {"email": "b@x.ru"}, "pass", client_id="c02")
+    source = bank.open_account(anna.client_id)
+    target = bank.open_account(boris.client_id)
+    bank._clock = lambda: DAY
+    bank.deposit(source.account_id, 100)
+    bank._clock = lambda: NIGHT
+    processor = TransactionProcessor(bank, max_attempts=1)
+    queue = TransactionQueue()
+    transfer = Transaction(10, source, target, created_at=DAY, transaction_id="00000079")
+    queue.add(transfer)
+    processor.process(queue)
+    assert transfer.status is TransactionStatus.FAILED
+    assert source.balance == Decimal("100")
+    assert any("night" in action["reason"] for action in anna.suspicious_actions)
+
+
+def test_processor_can_replace_bank_risk_analyzer():
+    bank_analyzer = RiskAnalyzer(large_amount="100000")
+    other = RiskAnalyzer(large_amount="1000000", frequent_limit=100)
+    bank = Bank(clock=lambda: DAY, risk_analyzer=bank_analyzer)
+    anna = bank.add_client("Anna Ivanova", "2000-01-01", {"phone": "+7999"}, "secret", client_id="c01")
+    boris = bank.add_client("Boris Petrov", "1990-05-05", {"email": "b@x.ru"}, "pass", client_id="c02")
+    source = bank.open_account(anna.client_id)
+    target = bank.open_account(boris.client_id)
+    bank.deposit(source.account_id, 200000)
+    processor = TransactionProcessor(bank, clock=lambda: DAY, max_attempts=1, risk_analyzer=other)
+    queue = TransactionQueue()
+    transfer = Transaction(100000, source, target, created_at=DAY, transaction_id="00000078")
+    queue.add(transfer)
+    processor.process(queue)
+    assert processor._risk is other
+    assert transfer.status is TransactionStatus.COMPLETED
+    assert source.balance == Decimal("100000")
+    assert bank_analyzer.suspicious_operations() == []
+
+
 def test_risk_analyzer_rejects_invalid_settings():
     with pytest.raises(InvalidOperationError):
         RiskAnalyzer(large_amount="abc")

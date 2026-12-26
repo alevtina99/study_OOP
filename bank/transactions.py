@@ -12,6 +12,7 @@ from .exceptions import (
     ClientLockedError,
     InsufficientFundsError,
     InvalidOperationError,
+    NightOperationError,
 )
 
 MONEY = Decimal("0.01")
@@ -23,6 +24,7 @@ RUB_PER_UNIT = {
     "CNY": Decimal("13"),
 }
 NON_RETRYABLE = (AccountFrozenError, AccountClosedError, ClientLockedError, InvalidOperationError)
+_BANK_DEFAULT = object()
 
 def _quantize(value, rounding):
     try:
@@ -293,14 +295,25 @@ class TransactionQueue:
 
 
 class TransactionProcessor:
-    def __init__(self, accounts, clock=None, external_fee_rate="0.01", max_attempts=3, risk_analyzer=None, audit_log=None):
+    def __init__(
+        self,
+        accounts,
+        clock=None,
+        external_fee_rate="0.01",
+        max_attempts=3,
+        risk_analyzer=_BANK_DEFAULT,
+        audit_log=_BANK_DEFAULT,
+    ):
         if isinstance(accounts, dict):
+            if risk_analyzer is _BANK_DEFAULT:
+                raise InvalidOperationError("Processor without a bank requires an explicit risk_analyzer.")
             self._accounts = accounts
             self._bank = None
+            self._clock = clock or datetime.now
         else:
             self._accounts = accounts._accounts
             self._bank = accounts
-        self._clock = clock or datetime.now
+            self._clock = self._bank._clock
         try:
             self._external_fee_rate = Decimal(str(external_fee_rate))
         except InvalidOperation:
@@ -310,8 +323,15 @@ class TransactionProcessor:
         self._max_attempts = _positive_int("max_attempts", max_attempts)
         self._errors = []
         self._processed_ids = []
-        self._risk = risk_analyzer
-        self._audit = audit_log
+        self._risk = self._bank_setting(risk_analyzer, "_risk")
+        self._audit = self._bank_setting(audit_log, "_audit")
+
+    def _bank_setting(self, value, attribute):
+        if value is not _BANK_DEFAULT:
+            return value
+        if self._bank is None:
+            return None
+        return getattr(self._bank, attribute)
 
     @property
     def errors(self):
@@ -373,6 +393,9 @@ class TransactionProcessor:
                         transaction_id=transaction.transaction_id,
                         time=self._clock(),
                     )
+                if isinstance(exc, NightOperationError):
+                    account_id = transaction.sender or transaction.receiver
+                    self._mark_suspicious(transaction, f"night transfer on account {account_id}")
                 if can_retry:
                     continue
                 transaction.fail(self._clock())
@@ -409,7 +432,19 @@ class TransactionProcessor:
         transaction.record_failure(assessment.summary, self._clock())
         transaction.fail(self._clock())
         self._processed_ids.append(transaction.transaction_id)
+        account_id = transaction.sender or transaction.receiver
+        self._mark_suspicious(
+            transaction,
+            f"blocked transfer on account {account_id}: {assessment.summary}",
+        )
         return True
+
+    def _mark_suspicious(self, transaction, reason):
+        if self._bank is None:
+            return
+        client = self._bank._clients.get(self._client_id(transaction))
+        if client is not None:
+            client.mark_suspicious(reason)
 
     def _client_id(self, transaction):
         account_id = transaction.sender or transaction.receiver

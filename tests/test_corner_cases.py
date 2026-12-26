@@ -66,7 +66,7 @@ def test_transfer_to_self_is_rejected():
 
 def test_transfer_to_missing_account_keeps_money():
     source = at(BankAccount("10000001", "Anna"), balance=100)
-    processor = TransactionProcessor({source.account_id: source}, clock=lambda: DAY)
+    processor = TransactionProcessor({source.account_id: source}, clock=lambda: DAY, risk_analyzer=None)
     transaction = Transaction(10, source, "99999999")
     run(processor, transaction)
     assert transaction.status is TransactionStatus.FAILED
@@ -121,7 +121,7 @@ def test_double_freeze_and_unfreeze_active_are_rejected():
 def test_processing_same_queue_twice_does_not_double_spend():
     source = at(BankAccount("10000004", "Anna"), balance=100)
     target = at(BankAccount("10000005", "Boris"))
-    processor = TransactionProcessor({source.account_id: source, target.account_id: target}, clock=lambda: DAY)
+    processor = TransactionProcessor({source.account_id: source, target.account_id: target}, clock=lambda: DAY, risk_analyzer=None)
     queue = TransactionQueue()
     queue.add(Transaction(30, source, target))
     processor.process(queue)
@@ -133,7 +133,7 @@ def test_processing_same_queue_twice_does_not_double_spend():
 def test_same_transaction_in_two_queues_is_executed_once():
     source = at(BankAccount("10000006", "Anna"), balance=100)
     target = at(BankAccount("10000007", "Boris"))
-    processor = TransactionProcessor({source.account_id: source, target.account_id: target}, clock=lambda: DAY)
+    processor = TransactionProcessor({source.account_id: source, target.account_id: target}, clock=lambda: DAY, risk_analyzer=None)
     transaction = Transaction(30, source, target)
     first, second = TransactionQueue(), TransactionQueue()
     first.add(transaction)
@@ -146,7 +146,7 @@ def test_same_transaction_in_two_queues_is_executed_once():
 def test_same_transaction_cannot_be_queued_twice_or_cancelled_after_completion():
     source = at(BankAccount("10000008", "Anna"), balance=100)
     target = at(BankAccount("10000009", "Boris"))
-    processor = TransactionProcessor({source.account_id: source, target.account_id: target}, clock=lambda: DAY)
+    processor = TransactionProcessor({source.account_id: source, target.account_id: target}, clock=lambda: DAY, risk_analyzer=None)
     queue = TransactionQueue()
     transaction = Transaction(10, source, target)
     queue.add(transaction)
@@ -164,9 +164,9 @@ def test_deferred_transaction_runs_only_after_its_time():
     queue = TransactionQueue()
     transaction = Transaction(10, source, target, execute_at=DAY + timedelta(hours=1))
     queue.add(transaction)
-    TransactionProcessor(accounts, clock=lambda: DAY).process(queue)
+    TransactionProcessor(accounts, clock=lambda: DAY, risk_analyzer=None).process(queue)
     assert transaction.status is TransactionStatus.DEFERRED
-    TransactionProcessor(accounts, clock=lambda: DAY + timedelta(hours=2)).process(queue)
+    TransactionProcessor(accounts, clock=lambda: DAY + timedelta(hours=2), risk_analyzer=None).process(queue)
     assert transaction.status is TransactionStatus.COMPLETED
 
 
@@ -175,7 +175,7 @@ def test_transfer_at_night_moves_no_money():
     source = at(BankAccount("10000012", "Anna"), balance=100)
     target = at(BankAccount("10000013", "Boris"))
     source._clock = target._clock = lambda: night
-    processor = TransactionProcessor({source.account_id: source, target.account_id: target}, clock=lambda: night)
+    processor = TransactionProcessor({source.account_id: source, target.account_id: target}, clock=lambda: night, risk_analyzer=None)
     transaction = Transaction(10, source, target, created_at=DAY)
     run(processor, transaction)
     assert transaction.status is TransactionStatus.FAILED
@@ -186,7 +186,7 @@ def test_transfer_at_night_moves_no_money():
 def test_conversion_to_zero_is_rolled_back():
     kzt = at(BankAccount("10000014", "Anna", currency="KZT"), balance=10)
     usd = at(BankAccount("10000015", "Anna", currency="USD"))
-    processor = TransactionProcessor({kzt.account_id: kzt, usd.account_id: usd}, clock=lambda: DAY, max_attempts=1)
+    processor = TransactionProcessor({kzt.account_id: kzt, usd.account_id: usd}, clock=lambda: DAY, max_attempts=1, risk_analyzer=None)
     transaction = Transaction(1, kzt, usd)
     run(processor, transaction)
     assert transaction.status is TransactionStatus.FAILED
@@ -205,6 +205,7 @@ def test_same_currency_round_trips_keep_the_total():
         {source.account_id: source, target.account_id: target},
         clock=lambda: DAY,
         max_attempts=1,
+        risk_analyzer=None,
     )
     start = client_total_rub(source, target)
     for _ in range(25):
@@ -218,7 +219,7 @@ def test_same_currency_round_trips_keep_the_total():
 def test_fx_round_trips_do_not_create_money():
     usd = at(BankAccount("10000016", "Anna", currency="USD"), balance=20)
     eur = at(BankAccount("10000017", "Anna", currency="EUR"), balance=20)
-    processor = TransactionProcessor({usd.account_id: usd, eur.account_id: eur}, clock=lambda: DAY, max_attempts=1)
+    processor = TransactionProcessor({usd.account_id: usd, eur.account_id: eur}, clock=lambda: DAY, max_attempts=1, risk_analyzer=None)
     start = client_total_rub(usd, eur)
     previous = start
     amounts = (Decimal("0.05"), Decimal("1.15"), Decimal("0.27"), Decimal("2.50"), Decimal("0.49"))
@@ -241,7 +242,7 @@ currencies = st.sampled_from(tuple(RUB_PER_UNIT))
 @settings(max_examples=80, deadline=None)
 @given(amount=money, source=currencies, target=currencies)
 def test_no_free_money_loop(amount, source, target):
-    processor = TransactionProcessor({})
+    processor = TransactionProcessor({}, risk_analyzer=None)
     try:
         converted = processor.convert(amount, source, target)
         back = processor.convert(converted, target, source)
@@ -252,7 +253,7 @@ def test_no_free_money_loop(amount, source, target):
 
 def test_external_fee_rounds_up_to_the_next_kopeck():
     source = at(BankAccount("10000018", "Anna"), balance=100)
-    processor = TransactionProcessor({source.account_id: source}, clock=lambda: DAY)
+    processor = TransactionProcessor({source.account_id: source}, clock=lambda: DAY, risk_analyzer=None)
     small = Transaction(Decimal("0.49"), source, transaction_type=TransactionType.EXTERNAL_OUT)
     assert processor.calculate_fee(small) == Decimal("0.01")
 

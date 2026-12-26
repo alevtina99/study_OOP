@@ -1,8 +1,45 @@
+from datetime import datetime
 import json
 
+import pytest
+
+from bank.audit import AuditLog, RiskAnalyzer
+from bank.bank import Bank
 from bank.demo import BankSimulation
 from bank.enums import TransactionStatus
+from bank.exceptions import RiskBlockedError
 from bank.reports import ReportBuilder
+
+DAY = datetime(2026, 11, 26, 15, 0)
+NIGHT = datetime(2026, 11, 26, 3, 0)
+
+
+class NightWithdrawalSimulation:
+    def __init__(self):
+        self.audit_log = AuditLog()
+        self.risk_analyzer = RiskAnalyzer()
+        self.bank = Bank(clock=lambda: DAY, audit_log=self.audit_log, risk_analyzer=self.risk_analyzer)
+        self.clients = []
+        self.transactions = []
+
+    def block_night_withdrawal(self):
+        anna = self.bank.add_client("Anna Ivanova", "2000-01-01", {"phone": "+7999"}, "secret", client_id="c01")
+        self.clients.append(anna)
+        account = self.bank.open_account(anna.client_id)
+        self.bank.deposit(account.account_id, 100)
+        self.bank._clock = lambda: NIGHT
+        with pytest.raises(RiskBlockedError):
+            self.bank.withdraw(account.account_id, 10)
+        return anna
+
+    def suspicious_transactions(self):
+        return []
+
+    def is_suspicious(self, transaction):
+        return False
+
+    def transaction_statistics(self):
+        return {"failed": 0}
 
 
 def test_simulation_covers_required_volume_and_log():
@@ -53,3 +90,24 @@ def test_reports_are_exported_and_charts_are_saved(tmp_path):
     assert "suspicious" in csv_path.read_text(encoding="utf-8")
     assert len(charts) == 3
     assert all(path.exists() and path.stat().st_size > 0 for path in charts)
+
+
+def test_risk_text_and_csv_include_night_withdrawal_details(tmp_path):
+    simulation = NightWithdrawalSimulation()
+    anna = simulation.block_night_withdrawal()
+    builder = ReportBuilder(simulation, tmp_path)
+    report = builder.risk_report()
+    assert report["summary"]["suspicious"] == 1
+    assert report["assessments"][0]["client_id"] == anna.client_id
+    assert "night operation" in report["assessments"][0]["signals"]
+    assert report["profiles"][0]["client_id"] == anna.client_id
+
+    text = builder.format_text(report)
+    csv_text = builder.export_to_csv(report, tmp_path / "risk.csv").read_text(encoding="utf-8")
+    json_text = builder.export_to_json(report, tmp_path / "risk.json").read_text(encoding="utf-8")
+    for exported in (text, csv_text, json_text):
+        assert anna.client_id in exported
+        assert "night operation" in exported
+        assert "high" in exported
+        assert "assessments" in exported or "client_id=" in exported
+        assert "profiles" in exported or "highest_risk" in exported

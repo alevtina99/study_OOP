@@ -28,7 +28,7 @@ def test_internal_transfer_and_external_fee():
     source = at_day(BankAccount("10000001", "Anna"), 1000)
     target = at_day(BankAccount("10000002", "Boris"))
     accounts = {source.account_id: source, target.account_id: target}
-    processor = TransactionProcessor(accounts, clock=lambda: DAY)
+    processor = TransactionProcessor(accounts, clock=lambda: DAY, risk_analyzer=None)
     queue = TransactionQueue()
     internal = Transaction(100, source, target, priority=1)
     external = Transaction(100, source, transaction_type=TransactionType.EXTERNAL_OUT)
@@ -48,7 +48,7 @@ def test_premium_can_go_negative_and_regular_cannot():
     premium = at_day(PremiumAccount("20000002", "Boris", commission_fixed="0", overdraft_limit="100"))
     target = at_day(BankAccount("20000003", "Clara"))
     accounts = {item.account_id: item for item in (regular, premium, target)}
-    processor = TransactionProcessor(accounts, clock=lambda: DAY, max_attempts=1)
+    processor = TransactionProcessor(accounts, clock=lambda: DAY, max_attempts=1, risk_analyzer=None)
     queue = TransactionQueue()
     denied = Transaction(50, regular, target)
     allowed = Transaction(40, premium, target)
@@ -70,6 +70,7 @@ def test_frozen_account_is_rejected_and_recorded():
         {frozen.account_id: frozen, target.account_id: target},
         clock=lambda: DAY,
         max_attempts=3,
+        risk_analyzer=None,
     )
     queue = TransactionQueue()
     transaction = Transaction(20, frozen, target, max_attempts=3)
@@ -84,7 +85,7 @@ def test_frozen_account_is_rejected_and_recorded():
 def test_insufficient_funds_is_retried():
     source = at_day(BankAccount("30000003", "Anna"), 10)
     target = at_day(BankAccount("30000004", "Boris"))
-    processor = TransactionProcessor({source.account_id: source, target.account_id: target}, clock=lambda: DAY)
+    processor = TransactionProcessor({source.account_id: source, target.account_id: target}, clock=lambda: DAY, risk_analyzer=None)
     queue = TransactionQueue()
     transaction = Transaction(20, source, target)
     queue.add(transaction)
@@ -95,9 +96,9 @@ def test_insufficient_funds_is_retried():
 
 def test_invalid_processor_settings_are_rejected():
     with pytest.raises(InvalidOperationError):
-        TransactionProcessor({}, external_fee_rate="-0.5")
+        TransactionProcessor({}, external_fee_rate="-0.5", risk_analyzer=None)
     with pytest.raises(InvalidOperationError):
-        TransactionProcessor({}, max_attempts=0)
+        TransactionProcessor({}, max_attempts=0, risk_analyzer=None)
     with pytest.raises(InvalidOperationError):
         Transaction(10, "10000001", "10000002", max_attempts=0)
     with pytest.raises(InvalidOperationError):
@@ -105,18 +106,18 @@ def test_invalid_processor_settings_are_rejected():
     with pytest.raises(InvalidOperationError):
         Transaction(10.999, "10000001", "10000002")
     with pytest.raises(InvalidOperationError):
-        TransactionProcessor({}, external_fee_rate="abc")
+        TransactionProcessor({}, external_fee_rate="abc", risk_analyzer=None)
     with pytest.raises(InvalidOperationError):
-        TransactionProcessor({}, max_attempts="abc")
+        TransactionProcessor({}, max_attempts="abc", risk_analyzer=None)
     with pytest.raises(InvalidOperationError):
-        TransactionProcessor({}).convert("0.01", "KZT", "RUB")
+        TransactionProcessor({}, risk_analyzer=None).convert("0.01", "KZT", "RUB")
     with pytest.raises(InvalidOperationError):
         Transaction(10, "10000001", "10000002", priority=True)
-    assert TransactionProcessor({}).convert(Decimal("0.025"), "RUB", "RUB") == Decimal("0.02")
-    assert TransactionProcessor({}).convert(Decimal("1.00"), "USD", "EUR") == Decimal("0.90")
+    assert TransactionProcessor({}, risk_analyzer=None).convert(Decimal("0.025"), "RUB", "RUB") == Decimal("0.02")
+    assert TransactionProcessor({}, risk_analyzer=None).convert(Decimal("1.00"), "USD", "EUR") == Decimal("0.90")
     source = at_day(BankAccount("30000007", "Anna"), 10)
     fee_tx = Transaction(Decimal("0.49"), source, transaction_type=TransactionType.EXTERNAL_OUT)
-    assert TransactionProcessor({source.account_id: source}).calculate_fee(fee_tx) == Decimal("0.01")
+    assert TransactionProcessor({source.account_id: source}, risk_analyzer=None).calculate_fee(fee_tx) == Decimal("0.01")
 
 
 def test_transaction_uses_sender_currency_by_default():
@@ -169,6 +170,7 @@ def test_priority_deferred_and_cancel():
     processor = TransactionProcessor(
         {source.account_id: source, target.account_id: target},
         clock=lambda: DAY,
+        risk_analyzer=None,
     )
     queue = TransactionQueue()
     low = Transaction(10, source, target, priority=1, transaction_id="00000001")
@@ -191,7 +193,7 @@ def test_failed_transfer_from_premium_restores_commission():
     frozen = at_day(BankAccount("60000002", "Boris"), 0)
     frozen.freeze()
     accounts = {premium.account_id: premium, frozen.account_id: frozen}
-    processor = TransactionProcessor(accounts, clock=lambda: DAY, max_attempts=1)
+    processor = TransactionProcessor(accounts, clock=lambda: DAY, max_attempts=1, risk_analyzer=None)
     queue = TransactionQueue()
     transaction = Transaction(50, premium, frozen, transaction_id="00000060")
     queue.add(transaction)
@@ -204,7 +206,7 @@ def test_currency_conversion_on_transfer():
     source = at_day(BankAccount("70000001", "Anna", currency="USD"), 10)
     target = at_day(BankAccount("70000002", "Boris", currency="RUB"))
     accounts = {source.account_id: source, target.account_id: target}
-    processor = TransactionProcessor(accounts, clock=lambda: DAY, max_attempts=1)
+    processor = TransactionProcessor(accounts, clock=lambda: DAY, max_attempts=1, risk_analyzer=None)
     queue = TransactionQueue()
     transaction = Transaction(1, source, target, currency="USD")
     queue.add(transaction)
@@ -222,7 +224,7 @@ def test_ten_transactions_are_queued_and_processed():
     frozen = at_day(BankAccount("50000005", "Eva"), 100)
     frozen.freeze()
     accounts = {item.account_id: item for item in (source, first, second, premium, frozen)}
-    processor = TransactionProcessor(accounts, clock=lambda: DAY)
+    processor = TransactionProcessor(accounts, clock=lambda: DAY, risk_analyzer=None)
     queue = TransactionQueue()
     transactions = [
         Transaction(100, source, first, priority=1, transaction_id="00000010"),
